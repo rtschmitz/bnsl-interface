@@ -256,9 +256,10 @@ RULEV_DRAFT_ORDER_2026 = [
 ]
 
 RULEV_PICK_FEE = 250_000.0
-RULEV_PROTECTED_DRAFT_YEAR = 2025
+from season_config import SEASON, ROLLED_OVER, MIN_SALARIES
+RULEV_PROTECTED_DRAFT_YEAR = SEASON - 1
 RULEV_ROSTER_STATUS = "Active"
-RULEV_MINIMUM_SALARY = 673_000.0
+RULEV_MINIMUM_SALARY = float(MIN_SALARIES["R"])
 
 
 def canonical_team_abbr(team: Any) -> str:
@@ -660,15 +661,24 @@ def _is_rulev_eligible_roster_row(row: sqlite3.Row) -> bool:
         and roster_status == "Reserve"
         and draft_year != RULEV_PROTECTED_DRAFT_YEAR
         and birth_year is not None
-        and birth_year <= 2001
+        and birth_year <= SEASON - 25
     )
 
 
 def seed_default_order_if_empty() -> None:
     """
-    Keep the existing demo/default Rule V order behavior, but do not seed demo
-    players.  The player pool now comes from roster.db.
+    Seed a 3-round Rule V order when none exists: the reverse of the previous
+    season's finishing order (season.json "finishing_order" after a rollover,
+    otherwise the embedded 2026 order).  The player pool comes from roster.db.
     """
+    order = RULEV_DRAFT_ORDER_2026
+    if ROLLED_OVER:
+        from season_config import SEASON_DATA
+        from team_config import ABBR_TO_TEAM
+        finish = SEASON_DATA.get("finishing_order")
+        if not finish:
+            return  # Set finishing_order in season.json to seed this season's order.
+        order = [ABBR_TO_TEAM[abbr] for abbr in reversed(finish)]
     init_db()
     conn = get_conn()
     cur = conn.cursor()
@@ -680,7 +690,7 @@ def seed_default_order_if_empty() -> None:
 
     rows = []
     for r in range(1, 4):
-        for p, team in enumerate(RULEV_DRAFT_ORDER_2026, start=1):
+        for p, team in enumerate(order, start=1):
             rows.append((r, p, team))
     cur.executemany("INSERT OR IGNORE INTO rulev_order(round, pick, team) VALUES(?,?,?)", rows)
     conn.commit()

@@ -25,6 +25,9 @@ from admin_app import admin_bp
 
 
 def create_app():
+    from season_config import ROLLED_OVER, SEASON_DATA
+    if ROLLED_OVER and not SEASON_DATA.get("ready") and os.environ.get("BNSL_MIGRATION_BUILD") != "1":
+        raise RuntimeError("Season rollover has not completed validation; restore the pre-rollover backup.")
     app = Flask(__name__)
     app.secret_key = os.environ.get("FLASK_SECRET_KEY", "your-secret")
 
@@ -44,6 +47,10 @@ def create_app():
     app.config["TRADES_LOG_PATH"] = str(input_path("trades.txt"))
     app.config["HOMETOWN_DISCOUNTS_DB_PATH"] = str(generated_path("hometown_discounts.db"))
 
+    from season_history import history_bp
+    from league_calendar import calendar_bp
+    app.register_blueprint(history_bp, url_prefix="/history")
+    app.register_blueprint(calendar_bp, url_prefix="/calendar")
     app.register_blueprint(draft_bp,  url_prefix="/draft")
     app.register_blueprint(fa_bp,     url_prefix="/fa")
     app.register_blueprint(roster_bp, url_prefix="/roster")
@@ -66,7 +73,11 @@ def create_app():
 
     @app.get("/")
     def home():
-        return render_template("home.html", BNSL_GAME_CSS=BNSL_GAME_CSS)
+        from season_config import SEASON
+        from league_calendar import next_event, describe
+        upcoming = next_event()
+        return render_template("home.html", BNSL_GAME_CSS=BNSL_GAME_CSS, season=SEASON,
+                               next_event=upcoming, next_when=describe(upcoming) if upcoming else "")
 
     return app
 

@@ -59,6 +59,10 @@ def send_discord_message(
     Returns True only when Discord accepted the message. Missing env vars or
     network/API failures are intentionally non-fatal and log the message instead.
     """
+    if os.environ.get("BNSL_TEST_MODE", "0").lower() in {"1", "true", "yes"}:
+        _emit(f"[DISCORD-TEST:{fallback_label}] {content}")
+        return False
+
     content = str(content or "").strip()
     if not content:
         return False

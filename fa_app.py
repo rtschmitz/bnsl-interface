@@ -117,9 +117,10 @@ HOMETOWN_DISCOUNTS_DB = Path(os.environ.get(
     str(generated_path("hometown_discounts.db")),
 ))
 ROSTER_DB_SYNC_TTL_SECONDS = int(os.environ.get("BNSL_ROSTER_DB_SYNC_TTL_SECONDS", "15"))
-CURRENT_SEASON = 2025
+from season_config import SEASON, COMPLETED_SEASON, ROLLED_OVER, MIN_SALARIES, SEASON_DATA
+CURRENT_SEASON = COMPLETED_SEASON
 CURRENT_FA_CLASS = str(CURRENT_SEASON + 1)
-QO_AAV_M = 22.773
+QO_AAV_M = float(SEASON_DATA.get("qo_aav_m", 22.773))
 FA_LOCK_META_KEY = "fa_locked"
 
 # FA bidding deadlines are stored in UTC, but the league rule about Sunday
@@ -478,7 +479,7 @@ def min_aav_millions(years: int, has_option: bool) -> float:
         return 999999.0
 
     mins_no_option = {
-        1: 0.75,
+        1: MIN_SALARIES["FA"] / 1_000_000,
         2: 1.50,
         3: 2.50,
         4: 5.00,
@@ -2146,6 +2147,14 @@ def sync_free_agents_from_roster_db() -> tuple[int, int]:
         WHERE roster_source IN ('roster_db', 'roster_csv', 'ootp27')
     """, (now_text,))
 
+    # Fresh season databases contain no legacy name-only records. Avoid scanning
+    # the entire growing pool for every imported player in that case.
+    legacy_name_rows_exist = cur.execute(
+        "SELECT 1 FROM free_agents WHERE roster_player_id IS NULL OR roster_player_id='' LIMIT 1"
+    ).fetchone() is not None
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_fa_mlbam_lookup ON free_agents(mlbam_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_fa_fg_lookup ON free_agents(fangraphs_id)")
+
     upserted = 0
     for r in roster_rows:
         roster_id = int(r["id"])
@@ -2161,7 +2170,7 @@ def sync_free_agents_from_roster_db() -> tuple[int, int]:
         def_rating = _optional_int(r["def"] if "def" in r.keys() else None)
 
         name_key = _canonical_player_name_key(name)
-        allow_name_fallback = bool(name_key and roster_name_counts.get(name_key, 0) == 1)
+        allow_name_fallback = legacy_name_rows_exist and bool(name_key and roster_name_counts.get(name_key, 0) == 1)
         existing_id = _find_existing_free_agent_id(
             cur, roster_id, mlbam_id, fg_id, name,
             allow_name_fallback=allow_name_fallback,
@@ -2493,7 +2502,7 @@ def sync_free_agents_from_roster_if_needed(force: bool = False) -> None:
     changed = (_last_roster_sync_signature is None) or (signature != _last_roster_sync_signature)
 
     if force:
-        if ootp_path.exists():
+        if ootp_path.exists() and not ROLLED_OVER:
             import_ootp_free_agents_into_roster_db(ootp_path)
         update_roster_db_ratings_from_exports()
         sync_free_agents_from_roster_db()
@@ -4170,7 +4179,7 @@ async function fetchStatus() {{
   if (capSpacePill && capSpaceStatus) {{
     if (state.authed && state.capSummary) {{
       capSpacePill.style.display = 'inline-flex';
-      capSpaceStatus.textContent = `Hard-cap room: ${{moneyM(state.capSummary.available_cap_m)}} | Remaining surplus: ${{moneyM(state.capSummary.remaining_surplus_m)}} (active FA bids: ${{moneyM(state.capSummary.active_bid_commitments_m)}})`;
+      capSpaceStatus.textContent = `Hard-cap room: ${{moneyM(state.capSummary.available_cap_m)}} | Remaining net balance: ${{moneyM(state.capSummary.remaining_surplus_m)}} (active FA bids: ${{moneyM(state.capSummary.active_bid_commitments_m)}})`;
     }} else {{
       capSpacePill.style.display = 'none';
     }}
@@ -4658,7 +4667,7 @@ async function fetchStatus() {{
   if (capSpacePill && capSpaceStatus) {{
     if (state.authed && state.capSummary) {{
       capSpacePill.style.display = 'inline-flex';
-      capSpaceStatus.textContent = `Hard-cap room: ${{moneyM(state.capSummary.available_cap_m)}} | Remaining surplus: ${{moneyM(state.capSummary.remaining_surplus_m)}} (active FA bids: ${{moneyM(state.capSummary.active_bid_commitments_m)}})`;
+      capSpaceStatus.textContent = `Hard-cap room: ${{moneyM(state.capSummary.available_cap_m)}} | Remaining net balance: ${{moneyM(state.capSummary.remaining_surplus_m)}} (active FA bids: ${{moneyM(state.capSummary.active_bid_commitments_m)}})`;
     }} else {{
       capSpacePill.style.display = 'none';
     }}
@@ -4903,7 +4912,7 @@ HISTORY_HTML = f"""
       <h1>BID HISTORY</h1>
       <div class="sub">All FA bids, plus your current active bids and completed signings when logged in</div>
     </div>
-    <div class="right"><span class="badge">HISTORY</span></div>
+    <div class="right"><a class="btn" href="/history/">Past seasons</a><span class="badge">HISTORY</span></div>
   </div>
 
   <div class="panel pad">

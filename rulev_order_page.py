@@ -15,6 +15,10 @@ EASTERN = ZoneInfo("America/New_York")
 # Missed normal-window picks get one end-of-day chance; if that is missed too,
 # the pick is skipped instead of rolling to another day.
 RULEV_START = datetime(2026, 3, 5, 9, 0, 0, tzinfo=EASTERN)
+# After a rollover, season.json "rulev_start" (ISO date-time, Eastern) sets the draft start.
+from season_config import SEASON_DATA as _SEASON_DATA
+if _SEASON_DATA.get("rulev_start"):
+    RULEV_START = datetime.fromisoformat(_SEASON_DATA["rulev_start"]).replace(tzinfo=EASTERN)
 DAY_FIRST_HOUR = 9
 DAY_LAST_HOUR = 18
 END_OF_DAY_MISS_HOUR = 18

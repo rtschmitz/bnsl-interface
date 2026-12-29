@@ -42,7 +42,7 @@ TEAM_EMAILS = {
     "Cleveland Guardians": "bonfanti20@gmail.com",
 
     "Los Angeles Angels": "dsucoff@gmail.com",
-    "Seattle Mariners": "daniel_a_fisher@yahoo.com",
+    "Seattle Mariners": "Cuahtemoc@gmail.com",
     "Oakland Athletics": "bspropp@hotmail.com",
     "Houston Astros": "golk624@protonmail.com",
     "Texas Rangers": "andrewschwartz1212@gmail.com",

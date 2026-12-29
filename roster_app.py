@@ -225,12 +225,14 @@ roster_bp = Blueprint("roster", __name__)
 POSITIONS = ["P","C","1B","2B","3B","SS","LF","CF","RF","DH","IF","OF"]
 CONTRACT_TYPES = ["R","A","X","FA"]
 STATUS_TYPES = ["Active","40-man","Reserve"]
-FA_CLASSES = ["2026","2027","2028","2029","2030"]
-CURRENT_SEASON = 2025
+from season_config import SEASON, COMPLETED_SEASON, ROLLED_OVER, MIN_SALARIES
+from contract_actions import CONTRACT_ACTIONS, ltc_terms, confirmation_details, serializer, validate_confirmation
+FA_CLASSES = [str(y) for y in range(SEASON - 1, SEASON + 7)]
+CURRENT_SEASON = COMPLETED_SEASON
 CURRENT_FA_CLASS = str(CURRENT_SEASON + 1)
-DRAFT_YEAR = 2025
+DRAFT_YEAR = SEASON
 DRAFT_ROOKIE_OPTIONS_REMAINING = 3
-ROOKIE_MINIMUM_SALARY = 673_000
+ROOKIE_MINIMUM_SALARY = MIN_SALARIES["R"]
 ROSTER_LOCK_META_KEY = "roster_locked"
 
 
@@ -323,7 +325,7 @@ def fa_class_from_contract_parts(
 
         for year in range(CURRENT_SEASON + 1, CURRENT_SEASON + 11):
             projected = total_service + (year - (CURRENT_SEASON + 1))
-            if projected > 6.0:
+            if projected >= 6.0:
                 return str(year)
         return ""
 
@@ -538,7 +540,7 @@ def rulev_eligible(
     Contract type and signed are intentionally ignored here.  Franchise/status
     are the authoritative rostered-state fields for Rule V.
     """
-    if as_int(draft_year, None) == DRAFT_YEAR:
+    if as_int(draft_year, None) == COMPLETED_SEASON:
         return False
     if (status or "").strip() != "Reserve":
         return False
@@ -546,7 +548,7 @@ def rulev_eligible(
         return False
 
     year = birth_year_from_roster_dob(dob)
-    return year is not None and year <= 2001
+    return year is not None and year <= SEASON - 25
 
 
 def compute_fa_class(row: sqlite3.Row) -> str:
@@ -573,6 +575,23 @@ def compute_fa_class(row: sqlite3.Row) -> str:
 
 def now_utc_iso() -> str:
     return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def compute_expiry(row) -> str:
+    """Last controlled season; service is measured after COMPLETED_SEASON."""
+    import math
+    if not row_value(row, "franchise", ""):
+        return ""
+    ctype = str(row_value(row, "contract_type", "") or "").upper()
+    if ctype in {"R", "A"}:
+        service = max(0.0, as_float(row_value(row, "service_time"), 0.0))
+        return str(COMPLETED_SEASON + max(0, math.ceil(6.0 - service)))
+    expiry = year_from_value(row_value(row, "contract_expires"))
+    if expiry is not None:
+        return str(expiry)
+    fa = fa_class_from_contract_parts(ctype, None, row_value(row, "contract_initial_season"),
+                                     row_value(row, "contract_length"), 0, 0)
+    return str(int(fa) - 1) if fa else ""
 
 
 def ensure_roster_decision_columns(conn: sqlite3.Connection) -> None:
@@ -1120,9 +1139,9 @@ def bootstrap_roster():
     cur.execute("SELECT COUNT(*) FROM roster_players")
     count = int(cur.fetchone()[0] or 0)
 
-    if count == 0:
+    if count == 0 and not ROLLED_OVER:
         csv_path = Path(current_app.config["ROSTER_CSV_PATH"])
-        if csv_path.exists():
+        if csv_path.exists() and not ROLLED_OVER:
             with csv_path.open(newline="", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for r in reader:
@@ -1224,7 +1243,7 @@ def bootstrap_roster():
     # DB changes are reflected without another import layer.
     if added_active_roster_col:
         csv_path = Path(current_app.config["ROSTER_CSV_PATH"])
-        if csv_path.exists():
+        if csv_path.exists() and not ROLLED_OVER:
             with csv_path.open(newline="", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for r in reader:
@@ -1267,7 +1286,7 @@ def bootstrap_roster():
     # still apply the 2026 FA release logic from the current CSV so option-year
     # players do not remain attached to last year's club.
     csv_path = Path(current_app.config["ROSTER_CSV_PATH"])
-    if csv_path.exists():
+    if csv_path.exists() and not ROLLED_OVER:
         with csv_path.open(newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             for r in reader:
@@ -1325,6 +1344,7 @@ def bootstrap_roster():
 
 @roster_bp.get("/api/players")
 def api_players():
+    from waivers_app import release_guarantee
     conn = get_conn()
     cur = conn.cursor()
 
@@ -1333,7 +1353,7 @@ def api_players():
     contract_type = (request.args.get("contract_type") or "").strip().upper()
     position = (request.args.get("position") or "").strip().upper()
     roster_status = (request.args.get("roster_status") or "").strip()
-    fa_class_filter = (request.args.get("fa_class") or "").strip()
+    fa_class_filter = (request.args.get("expires") or request.args.get("fa_class") or "").strip()
     rulev_only = (request.args.get("rulev_only") == "1")
     contract_decisions_only = (request.args.get("contract_decisions_only") == "1")
     roster_locked = is_roster_locked()
@@ -1415,7 +1435,7 @@ def api_players():
 
         if rulev_only and not row_rulev:
             continue
-        if fa_class_filter and row_fa_class != fa_class_filter:
+        if fa_class_filter and compute_expiry(r) != fa_class_filter:
             continue
 
         pending_option = pending_option_decision(r)
@@ -1443,6 +1463,7 @@ def api_players():
             "salary_m": None if is_current_fa else round(float(r["salary"] or 0) / 1_000_000.0, 3),
             "team_opt": False if is_current_fa else bool(int(r["contract_option"] or 0)),
             "fa_class": row_fa_class,
+            "expires": compute_expiry(r),
             "options_remaining": int(r["options_remaining"] or 0),
             "ovr": row_value(r, "ovr", None),
             "pot": row_value(r, "pot", None),
@@ -1459,8 +1480,11 @@ def api_players():
             "option_decision": row_value(r, "option_decision", "") or "",
             "can_edit_status": can_edit and not roster_locked,
             "can_release": can_edit and not roster_locked and not (pending_option or pending_arb),
+            "release_guarantee": release_guarantee(r["contract_type"], r["salary"], r["contract_expires"], r["contract_option"]) if r["franchise"] else (0.0, ""),
             "can_exercise_option": can_edit and not roster_locked and pending_option,
             "can_decline_option": can_edit and not roster_locked and pending_option,
+            "ltc_offers": ltc_terms(r),
+            "can_accept_ltc": can_edit and not roster_locked and bool(ltc_terms(r)),
             "can_tender_arbitration": can_edit and not roster_locked and pending_arb,
             "can_decline_arbitration": can_edit and not roster_locked and pending_arb,
         })
@@ -1482,6 +1506,7 @@ def api_players():
         "positions": POSITIONS,
         "status_types": STATUS_TYPES,
         "fa_classes": FA_CLASSES,
+        "expiry_years": sorted({compute_expiry(r) for r in rows} - {""}),
         "forty_man_count": forty_man_count,
         "active_count": active_count,
         "roster_locked": roster_locked,
@@ -1650,6 +1675,30 @@ def api_update_player():
     return jsonify({"ok": True, "waiver_created": should_waive})
 
 
+@roster_bp.post("/api/player_action_quote")
+def api_player_action_quote():
+    team = require_roster_team()
+    reject_if_roster_locked()
+    data = request.get_json(silent=True) or {}
+    try:
+        player_id = int(data.get("id") or 0)
+        years = int(data["years"]) if data.get("years") is not None else None
+    except (ValueError, TypeError):
+        return ("Invalid player or term", 400)
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM roster_players WHERE id=?", (player_id,)).fetchone()
+    conn.close()
+    if not row:
+        return ("Player not found", 404)
+    if row["franchise"] != team:
+        return ("You can only edit your own team", 403)
+    try:
+        details = confirmation_details(row, data.get("action"), years)
+    except ValueError as exc:
+        return (str(exc), 409)
+    return jsonify({"message": details["message"], "confirmation": serializer().dumps(details)})
+
+
 @roster_bp.post("/api/player_action")
 def api_player_action():
     team = require_roster_team()
@@ -1662,7 +1711,7 @@ def api_player_action():
         return ("Missing player id", 400)
     if action not in {
         "release", "exercise_option", "decline_option",
-        "tender_arbitration", "decline_arbitration",
+        "tender_arbitration", "decline_arbitration", "accept_ltc",
     }:
         return ("Invalid action", 400)
 
@@ -1670,6 +1719,7 @@ def api_player_action():
     cur = conn.cursor()
     ensure_roster_decision_columns(conn)
     ensure_roster_rulev_columns(conn)
+    conn.execute("BEGIN IMMEDIATE")
     cur.execute("SELECT * FROM roster_players WHERE id=?", (player_id,))
     row = cur.fetchone()
     if not row:
@@ -1678,6 +1728,17 @@ def api_player_action():
     if (row["franchise"] or "") != team:
         conn.close()
         return ("You can only edit your own team", 403)
+
+    if action in CONTRACT_ACTIONS:
+        try:
+            years = int(data["years"]) if data.get("years") is not None else None
+            details = confirmation_details(row, action, years)
+        except (ValueError, TypeError) as exc:
+            conn.close()
+            return (str(exc), 409)
+        if not validate_confirmation(data.get("confirmation"), details):
+            conn.close()
+            return ("Contract details changed or confirmation expired. Review and confirm again.", 409)
 
     old_team = row["franchise"] or ""
     old_status = row["roster_status"] or ""
@@ -1743,7 +1804,21 @@ def api_player_action():
             notify_roster_transaction(team, player_name, f"declined club option and released to free agency; buyout posted: ${buyout:,.0f}.")
         except Exception:
             current_app.logger.exception("Failed to post option-decline Discord notification")
+        from admin_app import log_action
+        log_action(action, f"{team}: {player_name} — {msg}", details, actor=team)
         return jsonify({"ok": True, "message": msg})
+
+    elif action == "accept_ltc":
+        term = next(t for t in ltc_terms(row) if t['years'] == years)
+        cur.execute("""
+            UPDATE roster_players SET contract_type='X', salary=?,
+                contract_initial_season=?, contract_length=?, contract_expires=?,
+                contract_option=0, fa_class=?, arbitration_decision='ltc',
+                arbitration_decision_at=?, option_decision=NULL, option_decision_at=NULL
+            WHERE id=?
+        """, (term['salary'], SEASON, years, str(term['expires']), str(term['expires']+1), now_utc_iso(), player_id))
+        msg = (f"Accepted {years}-year LTC: ${term['salary']:,.0f} per year, "
+               f"${term['total']:,.0f} guaranteed, {SEASON}–{term['expires']}; no team option.")
 
     elif action == "tender_arbitration":
         if not pending_arbitration_decision(row):
@@ -1767,6 +1842,10 @@ def api_player_action():
 
     conn.commit()
     conn.close()
+
+    if action in CONTRACT_ACTIONS:
+        from admin_app import log_action
+        log_action(action, f"{team}: {player_name} — {msg}", details, actor=team)
 
     sync_after_roster_mutation(player_id=player_id, sync_fa=action in {"release", "decline_arbitration"})
     if action in {"release", "decline_arbitration"}:
@@ -1854,7 +1933,7 @@ ROSTER_HTML = """
           <th>Service</th>
           <th>Salary</th>
           <th>Team Opt?</th>
-          <th>FA Class</th>
+          <th>Expires</th>
           <th>Options</th>
           <th>OVR</th>
           <th>POT</th>
@@ -1955,6 +2034,11 @@ function actionHtml(p) {
   bits.push(actionButton("Decline option", "decline_option", p.id, p.can_decline_option, true));
   bits.push(actionButton("Tender arb", "tender_arbitration", p.id, p.can_tender_arbitration));
   bits.push(actionButton("Non-tender", "decline_arbitration", p.id, p.can_decline_arbitration, true));
+  if (p.can_accept_ltc) {
+    const terms = p.ltc_offers.map(t => `<option value="${t.years}">${t.years} years · $${Number(t.salary).toLocaleString("en-US")}/year · expires ${t.expires}</option>`).join("");
+    bits.push(`<label>LTC <select class="ltc-term" data-player-id="${p.id}" aria-label="LTC length for ${esc(p.name)}">${terms}</select></label>`);
+    bits.push(actionButton("Accept LTC", "accept_ltc", p.id, true));
+  }
   if (state.rosterLocked && p.team && state.authedTeam && p.team === state.authedTeam) {
     bits.push(`<span class="muted">Locked</span>`);
   }
@@ -1971,7 +2055,7 @@ async function fetchPlayers() {
     contract_type: state.contractType,
     position: state.position,
     roster_status: state.rosterStatus,
-    fa_class: state.faClass,
+    expires: state.faClass,
     rulev_only: state.rulevOnly ? "1" : "0",
     contract_decisions_only: state.contractDecisionsOnly ? "1" : "0",
     page: String(state.page),
@@ -2002,7 +2086,8 @@ async function fetchPlayers() {
   makeOptions(contractFilter, data.contract_types || [], "All contracts");
   makeOptions(positionFilter, data.positions || [], "All positions");
   makeOptions(statusFilter, data.status_types || [], "All statuses");
-  makeOptions(faClassFilter, data.fa_classes || [], "FA class");
+  state.playerById = Object.fromEntries((data.players || []).map(p => [p.id, p]));
+  makeOptions(faClassFilter, data.expiry_years || [], "Expires");
 
   teamFilter.value = state.team;
   contractFilter.value = state.contractType;
@@ -2058,7 +2143,7 @@ async function fetchPlayers() {
       <td>${Number(p.service_time).toFixed(2)}</td>
       <td>${p.salary_m === null || p.salary_m === undefined ? "" : moneyM(p.salary_m)}</td>
       <td>${p.team_opt ? "✓" : ""}</td>
-      <td>${esc(p.fa_class || "")}</td>
+      <td>${esc(p.expires || "")}</td>
       <td>${p.options_remaining}</td>
       <td>${rating(p.ovr)}</td>
       <td>${rating(p.pot)}</td>
@@ -2113,17 +2198,32 @@ async function fetchPlayers() {
     btn.onclick = async () => {
       const action = btn.dataset.action;
       const playerId = Number(btn.dataset.playerId);
-      const prompts = {
-        release: "Release this player? They will become a free agent and enter waivers.",
-        decline_option: "Decline this option? The player becomes a free agent and a 10% buyout is posted.",
-        decline_arbitration: "Non-tender this arbitration player? The player becomes a free agent with no waiver.",
-      };
-      if (prompts[action] && !confirm(prompts[action])) return;
+      const payload = { id: playerId, action };
+      if (action === "accept_ltc") {
+        payload.years = Number(document.querySelector(`.ltc-term[data-player-id="${playerId}"]`).value);
+      }
+      if (action !== "release") {
+        const quote = await fetch("api/player_action_quote", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+        });
+        if (!quote.ok) { alert(await quote.text()); await fetchPlayers(); return; }
+        const details = await quote.json();
+        if (!confirm(details.message)) return;
+        payload.confirmation = details.confirmation;
+      } else {
+        const p = (state.playerById || {})[playerId] || {};
+        const [owed, breakdown] = p.release_guarantee || [0, ""];
+        let msg = "Release this player? They will become a free agent and enter waivers.";
+        if (owed > 0) {
+          msg += `\n\nGuaranteed contract: if no team claims him on waivers, your team pays $${Number(owed).toLocaleString("en-US")} (${breakdown}), charged to this season's finances. If he is claimed, the claiming team takes over the contract.`;
+        }
+        if (!confirm(msg)) return;
+      }
       btn.disabled = true;
       const resp = await fetch("api/player_action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: playerId, action })
+        body: JSON.stringify(payload)
       });
       if (!resp.ok) {
         alert(await resp.text());

@@ -209,6 +209,42 @@ waivers_bp = Blueprint("waivers", __name__)
 
 EASTERN = ZoneInfo("America/New_York")
 WAIVER_CLAIM_FEE = 50_000.0
+RELEASE_OPTION_BUYOUT_RATE = 0.10
+
+
+def release_guarantee(contract_type, salary, contract_expires, contract_option, season: int | None = None) -> tuple[float, str]:
+    """Guaranteed money owed when an FA/X player is released and clears waivers.
+
+    Every remaining season of the deal, from the current season through
+    contract_expires, is accelerated into the season of the cut at the full
+    salary. An unexercised team option on the final year is not guaranteed;
+    it costs the usual 10% buyout instead. R and A contracts are not guaranteed.
+    Returns (amount, human-readable breakdown).
+    """
+    from season_config import SEASON
+    season = int(season or SEASON)
+    if str(contract_type or "").strip().upper() not in {"FA", "X"}:
+        return 0.0, ""
+    salary = float(salary or 0.0)
+    if salary <= 0:
+        return 0.0, ""
+    try:
+        last = int(str(contract_expires or "").strip()[:4])
+    except ValueError:
+        last = season
+    last = max(last, season)
+    option = int(contract_option or 0) == 1
+    full_years = list(range(season, last + (0 if option else 1)))
+    amount = salary * len(full_years)
+    parts = []
+    if full_years:
+        span = str(full_years[0]) if len(full_years) == 1 else f"{full_years[0]}-{full_years[-1]}"
+        parts.append(f"${salary:,.0f} x {len(full_years)} season{'s' if len(full_years) != 1 else ''} ({span})")
+    if option:
+        buyout = round(salary * RELEASE_OPTION_BUYOUT_RATE, 2)
+        amount += buyout
+        parts.append(f"10% buyout of {last} team option (${buyout:,.0f})")
+    return round(amount, 2), " + ".join(parts)
 
 from team_config import TEAM_EMAILS_BY_ABBR as TEAM_EMAILS, TEAM_ABBRS, canonical_team_abbr, emails_equal
 
@@ -219,6 +255,13 @@ FINISHING_ORDER = [
     "OAK", "CHW", "CLE", "HOU", "NYY", "BOS", "LAD", "LAA", "CIN", "BAL",
     "WAS", "ATL", "TOR", "KC", "PIT", "SEA", "TEX", "MIL", "TB", "STL",
 ]
+# After a rollover, the previous season's finishing order (best to worst) lives in
+# season.json as "finishing_order"; until it is set, the order above is used.
+from season_config import SEASON_DATA as _SEASON_DATA
+if _SEASON_DATA.get("finishing_order"):
+    FINISHING_ORDER = [canonical_team_abbr(t) for t in _SEASON_DATA["finishing_order"]]
+    if sorted(FINISHING_ORDER) != sorted(canonical_team_abbr(t) for t in TEAM_ABBRS):
+        raise ValueError("season.json finishing_order must list all 30 teams exactly once")
 DEFAULT_WAIVER_PRIORITY = list(reversed(FINISHING_ORDER))
 
 
@@ -303,9 +346,9 @@ def next_waiver_run_at(dt: datetime | None = None) -> datetime:
     Sunday 12:00 PM ET) is not eligible for the current week's run and rolls
     to the following Sunday.
 
-    Admin-set custom run dates may postpone/align the eligible run, but they
-    must not pull a newly waived player earlier than the normal 48-hour cutoff
-    would allow.
+    An admin-set custom run date replaces the weekly run for any player waived
+    more than 48 hours before it (the same cutoff the weekly run uses), whether
+    it is earlier or later than the next Sunday.
     """
     now_et = (dt or utcnow()).astimezone(EASTERN)
     days_until_sunday = (6 - now_et.weekday()) % 7  # Monday=0, Sunday=6
@@ -323,7 +366,7 @@ def next_waiver_run_at(dt: datetime | None = None) -> datetime:
     eligible_regular_run = run_et.astimezone(timezone.utc)
 
     custom = get_custom_next_waiver_run_at(dt)
-    if custom is not None and custom >= eligible_regular_run:
+    if custom is not None and custom - now_et.astimezone(timezone.utc) > timedelta(hours=48):
         return custom
 
     return eligible_regular_run
@@ -839,6 +882,20 @@ def process_due_waivers() -> dict[str, int]:
                             rulev_selected_at=NULL
                         WHERE id=?
                     """, (int(waiver["player_id"]),))
+                # Released FA/X players who clear waivers: the releasing team owes the
+                # remaining guarantee, accelerated into this season.
+                if (waiver["desired_status"] or "") == "Released":
+                    owed, breakdown = release_guarantee(
+                        waiver["contract_type"], waiver["salary"], waiver["contract_expires"], waiver["contract_option"])
+                    if owed > 0:
+                        payments_to_post.append({
+                            "source_type": "release_guarantee",
+                            "source_id": waiver_id,
+                            "payer": waiver["waived_from_team"],
+                            "receiver": "BNSL",
+                            "amount": owed,
+                            "description": f"Guaranteed pay for {waiver['player_name']} upon release: {breakdown}",
+                        })
                 processed += 1
                 unclaimed += 1
 
@@ -849,7 +906,7 @@ def process_due_waivers() -> dict[str, int]:
         try:
             from financials_app import record_finance_payment
             record_finance_payment(
-                source_type="waiver_claim",
+                source_type=p.get("source_type", "waiver_claim"),
                 source_id=p["source_id"],
                 payer_team_abbr=p["payer"],
                 receiver_team_abbr=p["receiver"],
@@ -858,7 +915,7 @@ def process_due_waivers() -> dict[str, int]:
                 effective_date=now.date().isoformat(),
             )
         except Exception:
-            current_app.logger.exception("Failed to post waiver-claim payment")
+            current_app.logger.exception("Failed to post waiver payment: %s", p.get("description"))
 
     if processed:
         sync_after_waiver_processing()

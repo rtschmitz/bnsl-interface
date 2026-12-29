@@ -14,7 +14,8 @@ EASTERN = ZoneInfo("America/New_York")
 
 
 # ===== Time rules =====
-DRAFT_YEAR = int(os.environ.get("BNSL_DRAFT_YEAR", "2026"))
+from season_config import SEASON
+DRAFT_YEAR = int(os.environ.get("BNSL_DRAFT_YEAR", str(SEASON)))
 
 def _load_draft_start() -> datetime:
     raw = os.environ.get("BNSL_DRAFT_START")

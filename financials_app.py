@@ -246,6 +246,11 @@ TEAM_FINANCIALS: Dict[str, Dict[str, Any]] = {
 }
 
 
+from season_config import SEASON_DATA, SEASON, ROLLED_OVER
+if ROLLED_OVER:
+    TEAM_FINANCIALS = SEASON_DATA["financials"]
+
+
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(current_app.config["ROSTER_DB_PATH"])
     conn.row_factory = sqlite3.Row
@@ -285,6 +290,20 @@ def init_payments_schema(conn: sqlite3.Connection) -> None:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_finance_payments_teams ON finance_payments(payer_team_abbr, receiver_team_abbr, status)")
+    # Payments owed in a future season (e.g. multi-year retained salary). They do not
+    # count until season_rollover.py posts them into finance_payments for their season.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS scheduled_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season INTEGER NOT NULL,
+            source_type TEXT NOT NULL,
+            payer_team_abbr TEXT NOT NULL,
+            receiver_team_abbr TEXT NOT NULL,
+            amount REAL NOT NULL,
+            description TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
     conn.commit()
 
 
@@ -340,6 +359,38 @@ def signed_money(value: Any) -> str:
         return f"{prefix}${v:,.0f}" if v >= 0 else f"-${abs(v):,.0f}"
     except Exception:
         return "$0"
+
+
+def schedule_finance_payment(
+    season: int,
+    source_type: str,
+    payer_team_abbr: str,
+    receiver_team_abbr: str,
+    amount: float,
+    description: str,
+) -> None:
+    """Record a payment owed in a future season; the rollover to that season posts it."""
+    if int(season) <= SEASON:
+        raise ValueError(f"Season {season} is not in the future; post it with record_finance_payment")
+    conn = get_payments_conn()
+    conn.execute("""
+        INSERT INTO scheduled_payments(season, source_type, payer_team_abbr, receiver_team_abbr, amount, description, created_at)
+        VALUES (?,?,?,?,?,?,?)
+    """, (int(season), source_type, canonical_team_abbr(payer_team_abbr), canonical_team_abbr(receiver_team_abbr),
+          float(amount), description, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+
+
+def list_scheduled_payments() -> list[dict[str, Any]]:
+    try:
+        conn = get_payments_conn()
+    except Exception:
+        return []
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM scheduled_payments WHERE season > ? ORDER BY season, payer_team_abbr, id", (SEASON,))]
+    conn.close()
+    return rows
 
 
 def payment_sums_by_team() -> dict[str, float]:
@@ -437,10 +488,13 @@ def compute_financial_rows(team: str | None = None) -> List[Dict[str, Any]]:
                         THEN COALESCE(salary, 0)
                         ELSE 0
                     END
+                    * CASE WHEN ? AND UPPER(COALESCE(contract_type, '')) IN ('FA', 'X')
+                                AND COALESCE(CAST(contract_expires AS INTEGER), 0) < ?
+                           THEN 0 ELSE 1 END
                 ), 0) AS expenses
             FROM roster_players
             WHERE franchise = ?
-        """, (code,))
+        """, (int(ROLLED_OVER), SEASON, code))
         r = cur.fetchone()
 
         revenue = float(meta["revenue"])
@@ -508,7 +562,7 @@ FINANCIALS_HTML = f"""
   <base href="/financials/">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Financials</title>
+  <title>{SEASON} Financials</title>
   {BNSL_GAME_CSS}
   {SORTABLE_TABLES_ASSETS}
   <style>
@@ -527,8 +581,9 @@ FINANCIALS_HTML = f"""
 </head>
 <body>
   <div class="wrap">
-    <h1>Financials</h1>
-    <p class="muted">Expenses = Active salaries + A/X/FA salaries on 40-man or Reserve. R-contract players only count while Active. Payments are added to surplus and cap space.</p>
+    {"<p>Opening payroll includes pending options at full salary. FA/X contracts without a {SEASON} expiry or later remain excluded until completed.</p>" if ROLLED_OVER else ""}
+    <h1>{SEASON} Financials</h1>
+    <p class="muted">Expenses = Active salaries + A/X/FA salaries on 40-man or Reserve. R-contract players only count while Active. Payments are added to net balance and cap space.</p>
 
     <div class="tabbar">
       <a class="subtab {{% if view == 'summary' %}}active{{% endif %}}" href="/financials/">Summary</a>
@@ -563,6 +618,25 @@ FINANCIALS_HTML = f"""
           {{% endif %}}
         </tbody>
       </table>
+      <h2>Scheduled future payments</h2>
+      <p class="muted">Owed in later seasons. They count toward a team's finances from the start of that season.</p>
+      <table data-sortable="true">
+        <thead><tr><th>Season</th><th>Payer</th><th>Receiver</th><th class="num">Amount</th><th>Description</th></tr></thead>
+        <tbody>
+          {{% for p in scheduled %}}
+          <tr>
+            <td>{{{{ p.season }}}}</td>
+            <td>{{{{ p.payer_team_abbr }}}}</td>
+            <td>{{{{ p.receiver_team_abbr }}}}</td>
+            <td class="num">{{{{ money(p.amount) }}}}</td>
+            <td>{{{{ p.description or '' }}}}</td>
+          </tr>
+          {{% endfor %}}
+          {{% if not scheduled %}}
+          <tr><td colspan="5" class="muted">No scheduled payments.</td></tr>
+          {{% endif %}}
+        </tbody>
+      </table>
     {{% else %}}
       <table data-sortable="true">
         <thead>
@@ -575,7 +649,7 @@ FINANCIALS_HTML = f"""
             <th class="num">Revenue</th>
             <th class="num">Expenses</th>
             <th class="num">Payments</th>
-            <th class="num">Surplus</th>
+            <th class="num">Net Balance</th>
             <th class="num">Hard Cap</th>
             <th class="num">Cap Space</th>
           </tr>
@@ -615,6 +689,7 @@ def financials_index():
         view=view,
         rows=compute_financial_rows(),
         payments=list_payments(),
+        scheduled=list_scheduled_payments(),
         money=money,
         signed_money=signed_money,
     )

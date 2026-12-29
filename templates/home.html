@@ -47,16 +47,22 @@
     <div class="brand">
       <div>
         <h1>BNSL INTERFACE</h1>
-        <div class="sub">Draft • Rule V • Free Agency • Rosters • Waivers • Financials • Trades • Admin</div>
+        <div class="sub">Calendar • Draft • Rule V • Free Agency • Rosters • Waivers • Financials • Trades • History • Admin</div>
       </div>
-      <span class="badge">LEAGUE HUB</span>
+      <span class="badge">{{ season }} SEASON</span>
     </div>
 
     <section class="panel pad home-hero">
       <h1>League tools</h1>
+      {% if next_event %}<p>Up next: <b>{{ next_when }}</b> — {{ next_event.title }} · <a href="/calendar/">League calendar →</a></p>{% endif %}
     </section>
 
     <section class="home-grid" aria-label="BNSL sections">
+      <a class="home-card" href="/calendar/">
+        <strong>Calendar</strong>
+        <span>League events and deadlines for the season.</span>
+        <span class="go">Open Calendar →</span>
+      </a>
       <a class="home-card" href="/draft/">
         <strong>Draft</strong>
         <span>Amateur draft board, team login, player search, and draft queue.</span>
@@ -91,6 +97,11 @@
         <strong>Trades</strong>
         <span>Trade tools and transaction tracking.</span>
         <span class="go">Open Trades →</span>
+      </a>
+      <a class="home-card" href="/history/">
+        <strong>History</strong>
+        <span>Past seasons: drafts, free agency, trades, waivers, payments and final rosters.</span>
+        <span class="go">Open History →</span>
       </a>
       <a class="home-card" href="/admin/">
         <strong>Admin</strong>

@@ -241,8 +241,9 @@ HEADER_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}):\s*(.+?)\s*$")
 LEG_RE = re.compile(r"^From\s+([A-Z]{2,3})\s+to\s+([A-Z]{2,3}):\s*(.*?)\s*$")
 PICK_RE = re.compile(r"\b(20\d{2})\s+(\d{1,2})\.([A-Z]{2,3})\b")
 
-FUTURE_STOCK_START_YEAR = 2026
-FUTURE_STOCK_MIN_END_YEAR = 2028
+from season_config import SEASON, ROLLED_OVER
+FUTURE_STOCK_START_YEAR = SEASON
+FUTURE_STOCK_MIN_END_YEAR = SEASON + 2
 FUTURE_STOCK_ROUNDS = 12
 MIN_PICKS_PER_YEAR = 9
 MAX_PICKS_PER_YEAR = 17
@@ -431,6 +432,10 @@ def _prepare_live_draft_pick_updates(
         draft_year = _current_live_draft_year(conn)
         current_items = [item for item in pick_items if int(item["pick_year"]) == draft_year]
         if not current_items:
+            return draft_path, draft_year, []
+        # Before the season's draft order is loaded (e.g. right after a rollover),
+        # current-year picks exist only as pick stock; there is no live row to move.
+        if conn.execute("SELECT COUNT(*) FROM draft_order").fetchone()[0] == 0:
             return draft_path, draft_year, []
 
         csv_origins = _origin_map_from_order_csv()
@@ -934,15 +939,21 @@ def refresh_from_log(
     init_stock_schema(conn)
     cur = conn.cursor()
 
+    # After a season rollover, ownership at the end of the previous season is the
+    # starting point; only this season's trades.txt and proposals are replayed.
+    has_baseline = ROLLED_OVER and cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_pick_baseline'"
+    ).fetchone() is not None
+
     for table in ("draft_pick_movements", "draft_pick_stock", "trade_legs", "trade_events"):
         cur.execute(f"DELETE FROM {table}")
 
-    if not log_path.exists():
+    if not log_path.exists() and not has_baseline:
         conn.commit()
         conn.close()
         return {"events": 0, "future_pick_movements": 0, "stock_rows": 0, "warnings": [f"Missing trade log: {log_path}"]}
 
-    text = log_path.read_text(encoding="utf-8")
+    text = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
     events = parse_trade_log(text)
 
     for event in events:
@@ -980,12 +991,14 @@ def refresh_from_log(
     max_proposal_round = int(cur.fetchone()[0] or FUTURE_STOCK_ROUNDS)
     max_round = max([round_no for _, _, _, round_no, _, _ in future_moves] + [FUTURE_STOCK_ROUNDS, max_proposal_round])
 
+    if has_baseline:
+        cur.execute("INSERT INTO draft_pick_stock SELECT * FROM season_pick_baseline WHERE pick_year >= ?", (start_year,))
     for year in years:
         for round_no in range(1, max_round + 1):
             for team in TEAM_ORDER:
                 cur.execute(
                     """
-                    INSERT INTO draft_pick_stock(
+                    INSERT OR IGNORE INTO draft_pick_stock(
                         pick_year, pick_round, original_team_abbr, current_owner_abbr,
                         last_acquired_from_abbr, last_trade_event_id, last_trade_date, last_trade_title
                     ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL)

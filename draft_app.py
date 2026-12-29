@@ -537,6 +537,9 @@ def send_email(to_addr: str, subject: str, body: str):
       SMTP_REQUIRE_TLS=0 (default) -> if 1, fail if STARTTLS not available
     Falls back to console print if SMTP env isn’t provided.
     """
+    if os.environ.get("BNSL_TEST_MODE", "0").lower() in {"1", "true", "yes"}:
+        logging.info("[EMAIL-TEST] %s: %s", to_addr, subject)
+        return
     host = os.environ.get("SMTP_HOST")
     port = int(os.environ.get("SMTP_PORT", "0") or "0")
     user = os.environ.get("SMTP_USERNAME")
@@ -1499,6 +1502,8 @@ def generate_sample_csvs(players_path: Path, order_path: Path):
 # Initial Setup on Startup
 # -------------------------
 
+from season_config import ROLLED_OVER
+
 init_db()
 init_meta()
 # Count what's already in the DB
@@ -1511,11 +1516,11 @@ order_count = cur_chk.fetchone()[0]
 conn_chk.close()
 
 # Import players (your new manual upsert version is idempotent, so this is safe if you want)
-if PLAYERS_CSV.exists() and players_count == 0:
+if PLAYERS_CSV.exists() and players_count == 0 and not ROLLED_OVER:
     import_players_from_playerlist(PLAYERS_CSV)
 
 # Import draft order ONLY when the table is empty
-if DRAFT_ORDER_CSV.exists() and order_count == 0:
+if DRAFT_ORDER_CSV.exists() and order_count == 0 and not ROLLED_OVER:
     import_draft_order_from_pickorder(DRAFT_ORDER_CSV)
 
 # Optional: allow an explicit reset via env var

@@ -115,7 +115,7 @@ def bootstrap_admin() -> None:
     conn.close()
 
 
-def log_action(action: str, summary: str, payload: dict[str, Any] | None = None) -> int:
+def log_action(action: str, summary: str, payload: dict[str, Any] | None = None, *, actor: str = "admin") -> int:
     conn = get_admin_conn()
     cur = conn.cursor()
     cur.execute(
@@ -126,7 +126,7 @@ def log_action(action: str, summary: str, payload: dict[str, Any] | None = None)
         (
             now_iso(),
             action,
-            "admin",
+            actor,
             summary,
             json.dumps(payload or {}, sort_keys=True, default=str),
         ),
@@ -1554,7 +1554,7 @@ ADMIN_HTML = """
                 <input id="player-options" name="options_remaining" type="number" min="0" max="10" step="1" placeholder="0">
               </label>
               <label>Year of expiry
-                <input id="player-expires" name="contract_expires" placeholder="2026">
+                <input id="player-expires" name="contract_expires" placeholder="Final contract year">
               </label>
             </div>
             <div class="row3" style="margin-top:10px;">
@@ -1661,7 +1661,7 @@ ADMIN_HTML = """
         </div>
 
         <div class="card wide">
-          <h2>Admin Log</h2>
+          <h2>Admin Log</h2><p class="muted">This season only. Earlier seasons: <a href="/history/">Season History</a> → Admin Log.</p>
           <div class="table-wrap">
             <table>
               <thead><tr><th style="width:12%;">ID</th><th style="width:20%;">Created</th><th style="width:18%;">Action</th><th>Summary</th></tr></thead>

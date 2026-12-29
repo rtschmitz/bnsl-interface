@@ -429,6 +429,7 @@ th[style], td[style]{ max-width:none; }
 (function () {
   const links = [
     ["Home", "/"],
+    ["Calendar", "/calendar/"],
     ["Draft", "/draft/"],
     ["Rule V", "/rulev/"],
     ["Free Agency", "/fa/"],
@@ -436,6 +437,7 @@ th[style], td[style]{ max-width:none; }
     ["Waivers", "/waivers/"],
     ["Financials", "/financials/"],
     ["Trades", "/trades/"],
+    ["History", "/history/"],
     ["Admin", "/admin/"]
   ];
 

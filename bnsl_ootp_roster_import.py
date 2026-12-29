@@ -48,7 +48,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 USE_ID_MAP = False
 MATCH_THRESHOLD = 3
 SERVICE_DAYS_PER_YEAR = 172
-CURRENT_YEAR = 2026
+from season_config import SEASON, ROLLED_OVER
+CURRENT_YEAR = SEASON
 MAX_CONTRACT_YEARS = 10
 
 # BNSL abbreviations that differ from OOTP/XML abbreviations.
@@ -636,12 +637,14 @@ def contract_years_to_set_for_bns(
     if ctype in {"FA", "X"}:
         raw_expires = (row.get("contract_expires") or "").strip()
         if raw_expires == "":
-            return 1, None
+            return (0, "Incomplete FA/X contract excluded from opening payroll") if ROLLED_OVER else (1, None)
         expires = parse_int(raw_expires)
         if expires is None:
             return 1, f"FA/X contract has invalid contract_expires {raw_expires!r}; using y1 only"
         years = expires - current_year + 1
         if years < 1:
+            if ROLLED_OVER:
+                return 0, "Expired FA/X contract excluded from opening payroll"
             return 1, f"FA/X contract_expires {expires} is before/current-year window; using y1 only"
         if years > max_contract_years:
             return max_contract_years, f"FA/X contract length {years} exceeds y{max_contract_years}; truncated"
@@ -880,7 +883,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--input-id-map", default=None, type=Path)
     parser.add_argument("--use-id-map", action="store_true", default=USE_ID_MAP)
     parser.add_argument("--match-threshold", default=MATCH_THRESHOLD, type=int)
-    parser.add_argument("--current-year", default=CURRENT_YEAR, type=int, help="current contract year; default 2026")
+    parser.add_argument("--current-year", default=CURRENT_YEAR, type=int, help="current contract year; defaults to the selected data season")
     parser.add_argument("--dry-run", action="store_true", help="write map/audit only; do not write updated OOTP import")
     parser.add_argument("--no-clear-unmatched-franchised", dest="clear_unmatched_franchised", action="store_false", default=True, help="do not clear OOTP players with team_id>0 who were not matched to BNSL")
     args = parser.parse_args(argv)
