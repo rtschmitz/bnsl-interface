@@ -77,11 +77,13 @@ in-memory caches are per process.
 - Inconsistent page headers; Free Agency has a separate theme and layout.
 - Low density in places (FA rows ~114 px tall); on phones the nav takes three rows.
 
-### Options (preview on the branch)
+### Options (live, chosen per browser)
 
-Pick with `?theme=frontoffice`, `?theme=clubhouse` or `?theme=boxscore` on any page,
-or the Style picker in the corner (remembered per browser). The current look stays
-the default until one is chosen.
+Visitors pick a look with the Style picker (bottom-right corner on desktop, a footer
+line on phones) or `?theme=frontoffice|clubhouse|boxscore|current`; the choice is
+remembered per browser. Until one is chosen, desktops and tablets get the current
+neon look and phones get Front Office (dark). In Clubhouse or Front Office a
+Dark/Light button at the end of the nav bar switches between the two.
 
 - **Front Office**: professional dark; slate surfaces, one blue accent.
 - **Clubhouse**: light; white cards, navy menu band (recommended).
@@ -96,7 +98,8 @@ Small fixes that apply to every look: FA row actions on one line with Bid as the
 primary action (rows ~114 → ~74 px), dates no longer wrap, the Financials note no
 longer shows a literal `{SEASON}`, and negative money prints as `-$1,509,258`.
 
-### After choosing
+### Later
 
-Make the chosen theme the default, remove the picker and the unused themes, and
-(optional) move Free Agency onto the shared stylesheet so it gets the shared nav.
+Once the league settles on favourites, drop the unused looks (and possibly the
+picker), and optionally move Free Agency onto the shared stylesheet so it gets the
+shared nav.

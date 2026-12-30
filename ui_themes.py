@@ -1,16 +1,18 @@
 """Optional visual themes for the BNSL interface (preview).
 
 Each theme is scoped to html[data-theme="..."] and layered over the existing
-skin. Clubhouse (light) is the default; the Dark/Light button in the nav bar
-switches to Front Office (dark) and back, remembered in the browser. Other
-looks can still be previewed with ?theme=<name> or the picker in the corner.
+skin. The default is the current (neon) look on desktop and Front Office (dark)
+on phones. Visitors choose a look with
+the Style picker (bottom-right corner on desktop, page footer on phones) or
+?theme=<name>, remembered in the browser. In Clubhouse or Front Office the
+Dark/Light button in the nav bar switches between those two.
 Pages with their own stylesheet (free agency) include this too.
 """
 
 THEMES = {
+    "current": "Current (neon)",
     "clubhouse": "Clubhouse (light)",
     "frontoffice": "Front Office (dark)",
-    "current": "Current (neon)",
     "boxscore": "Box Score (paper)",
 }
 
@@ -233,6 +235,29 @@ html[data-theme]:not([data-theme="current"]) hr.sep{ border-top-color: var(--t-b
 /* Phones: a one-line nav (current page + Menu) and two filters per row */
 .bnsl-nav-toggle{ display:none; }  /* only the new themes show it, on phones */
 
+/* Style picker: bottom-right corner on desktop, a footer line on phones */
+#bnsl-theme-picker{
+  position:fixed; right:12px; bottom:12px; z-index:50;
+  display:flex; gap:6px; align-items:center;
+  font:600 12px Inter, system-ui, sans-serif; color:#fff;
+  background:rgba(20,24,32,.88); padding:6px 8px; border-radius:8px;
+  box-shadow:0 4px 14px rgba(0,0,0,.25);
+}
+#bnsl-theme-picker select{
+  font:600 12px Inter, system-ui, sans-serif; min-height:0 !important; width:auto !important;
+  padding:2px 4px !important; border-radius:5px !important;
+  background:#fff !important; color:#111 !important; border:0 !important; box-shadow:none !important;
+}
+body{ padding-bottom: 48px; }
+@media (max-width: 700px){
+  body{ padding-bottom: 0; }
+  #bnsl-theme-picker{
+    position:static; justify-content:center; margin:18px auto 14px; width:max-content; max-width:100%;
+    box-shadow:none; font-size:14px;
+  }
+  #bnsl-theme-picker select{ font-size:16px; padding:4px 6px !important; } /* 16px: no zoom-on-tap on iPhone */
+}
+
 /* Light/dark switch at the end of the nav bar */
 .bnsl-mode{ display:none; }
 html[data-theme]:not([data-theme="current"]) .bnsl-global-nav .bnsl-mode{
@@ -370,7 +395,12 @@ _SCRIPT = r"""
     if (q && themes[q]) localStorage.setItem("bnslTheme", q);
     t = localStorage.getItem("bnslTheme");
   } catch (e) { t = q; }
-  if (!t || !themes[t]) t = LIGHT;
+  if (!t || !themes[t]) {
+    // No choice made yet: dark on phones (touch + short side under 768px, either orientation), neon elsewhere.
+    var phone = false;
+    try { phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 768; } catch (e) {}
+    t = phone ? DARK : "current";
+  }
   var listeners = [];
   function apply(name) {
     t = name;
@@ -390,10 +420,8 @@ _SCRIPT = r"""
     var box = document.createElement("label");
     box.id = "bnsl-theme-picker";
     box.textContent = "Style ";
-    box.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:9999;font:600 12px Inter,system-ui,sans-serif;" +
-      "background:rgba(20,24,32,.88);color:#fff;padding:6px 8px;border-radius:8px;display:flex;gap:6px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.25)";
     var sel = document.createElement("select");
-    sel.style.cssText = "font:600 12px Inter,system-ui,sans-serif;min-height:0;padding:2px 4px;border-radius:5px;background:#fff;color:#111;border:0";
+    sel.setAttribute("aria-label", "Site style");
     Object.keys(themes).forEach(function (k) {
       var o = document.createElement("option"); o.value = k; o.textContent = themes[k];
       if (t === k) o.selected = true; sel.appendChild(o);
