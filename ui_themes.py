@@ -1,15 +1,16 @@
 """Optional visual themes for the BNSL interface (preview).
 
 Each theme is scoped to html[data-theme="..."] and layered over the existing
-skin, so the current look stays the default. The theme is chosen with
-?theme=<name> (remembered in the browser) or the picker in the corner.
+skin. Clubhouse (light) is the default; the Dark/Light button in the nav bar
+switches to Front Office (dark) and back, remembered in the browser. Other
+looks can still be previewed with ?theme=<name> or the picker in the corner.
 Pages with their own stylesheet (free agency) include this too.
 """
 
 THEMES = {
-    "current": "Current (neon)",
-    "frontoffice": "Front Office (dark)",
     "clubhouse": "Clubhouse (light)",
+    "frontoffice": "Front Office (dark)",
+    "current": "Current (neon)",
     "boxscore": "Box Score (paper)",
 }
 
@@ -231,9 +232,29 @@ html[data-theme]:not([data-theme="current"]) hr.sep{ border-top-color: var(--t-b
 
 /* Phones: a one-line nav (current page + Menu) and two filters per row */
 .bnsl-nav-toggle{ display:none; }  /* only the new themes show it, on phones */
+
+/* Light/dark switch at the end of the nav bar */
+.bnsl-mode{ display:none; }
+html[data-theme]:not([data-theme="current"]) .bnsl-global-nav .bnsl-mode{
+  display:inline-flex; align-items:center; gap:6px; margin-left:auto;
+  background: transparent !important; border: 1px solid var(--t-nav-hover) !important;
+  color: var(--t-nav-text) !important; box-shadow:none !important;
+  min-height: 32px; padding: 5px 10px; border-radius: 7px;
+  font: 600 13px var(--t-font) !important; cursor: pointer; flex: 0 0 auto; width:auto !important;
+}
+html[data-theme]:not([data-theme="current"]) .bnsl-global-nav .bnsl-mode:hover{ background: var(--t-nav-hover) !important; }
+html[data-theme]:not([data-theme="current"]) .bnsl-global-nav .bnsl-mode svg,
+html[data-theme]:not([data-theme="current"]) .brand .bnsl-mode svg{ width:15px; height:15px; }
+html[data-theme]:not([data-theme="current"]) .brand .bnsl-mode{
+  display:inline-flex; align-items:center; gap:6px; margin-left:auto; align-self:center;
+  background: var(--t-btn) !important; border: 1px solid var(--t-btn-border) !important;
+  color: var(--t-btn-text) !important; box-shadow:none !important;
+  min-height: 32px; padding: 5px 10px; border-radius: 7px;
+  font: 600 13px var(--t-font) !important; cursor: pointer; flex: 0 0 auto; width:auto !important;
+}
 @media (max-width: 700px){
   html[data-theme]:not([data-theme="current"]) .bnsl-nav-toggle{
-    display:flex; width:100%; justify-content:space-between; align-items:center;
+    display:flex; flex:1 1 0 !important; width:auto !important; min-width:0; justify-content:space-between; align-items:center;
     background: transparent !important; border: 0 !important; color: var(--t-nav-text) !important;
     min-height: 36px; padding: 4px 8px; font-weight: 700;
   }
@@ -342,12 +363,27 @@ _SCRIPT = r"""
 <script>
 (function () {
   var themes = %(names)s;
+  var LIGHT = "clubhouse", DARK = "frontoffice";
   var q = new URLSearchParams(location.search).get("theme");
+  var t = null;
   try {
     if (q && themes[q]) localStorage.setItem("bnslTheme", q);
-    var t = localStorage.getItem("bnslTheme");
-  } catch (e) { var t = q; }
-  if (t && themes[t] && t !== "current") document.documentElement.setAttribute("data-theme", t);
+    t = localStorage.getItem("bnslTheme");
+  } catch (e) { t = q; }
+  if (!t || !themes[t]) t = LIGHT;
+  var listeners = [];
+  function apply(name) {
+    t = name;
+    if (name === "current") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", name);
+  }
+  function choose(name) {
+    try { localStorage.setItem("bnslTheme", name); } catch (e) {}
+    apply(name);
+    listeners.forEach(function (f) { f(); });
+    window.dispatchEvent(new Event("resize"));
+  }
+  apply(t);
   // Preview picker, bottom-right corner.
   function picker() {
     if (document.getElementById("bnsl-theme-picker")) return;
@@ -360,14 +396,10 @@ _SCRIPT = r"""
     sel.style.cssText = "font:600 12px Inter,system-ui,sans-serif;min-height:0;padding:2px 4px;border-radius:5px;background:#fff;color:#111;border:0";
     Object.keys(themes).forEach(function (k) {
       var o = document.createElement("option"); o.value = k; o.textContent = themes[k];
-      if ((t || "current") === k) o.selected = true; sel.appendChild(o);
+      if (t === k) o.selected = true; sel.appendChild(o);
     });
-    sel.onchange = function () {
-      try { localStorage.setItem("bnslTheme", sel.value); } catch (e) {}
-      if (sel.value === "current") document.documentElement.removeAttribute("data-theme");
-      else document.documentElement.setAttribute("data-theme", sel.value);
-      window.dispatchEvent(new Event("resize"));
-    };
+    sel.onchange = function () { choose(sel.value); };
+    listeners.push(function () { sel.value = t; });
     box.appendChild(sel); document.body.appendChild(box);
   }
   // Phones: collapse the section nav to "current page + Menu" (only styled by the new themes).
@@ -385,7 +417,26 @@ _SCRIPT = r"""
     };
     nav.insertBefore(btn, nav.firstChild);
   }
-  function ready() { picker(); navToggle(); }
+  // Light/dark switch at the end of the nav bar.
+  var MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  var SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  function modeButton() {
+    // Pages without the shared nav (free agency) get it in the page header.
+    var nav = document.querySelector("[data-bnsl-nav]") || document.querySelector(".brand");
+    if (!nav || nav.querySelector(".bnsl-mode")) return;
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "bnsl-mode";
+    function label() {
+      var dark = t === DARK;
+      b.innerHTML = (dark ? SUN : MOON) + "<span>" + (dark ? "Light" : "Dark") + "</span>";
+      b.title = dark ? "Switch to light mode" : "Switch to dark mode";
+      b.setAttribute("aria-label", b.title);
+    }
+    b.onclick = function () { choose(t === DARK ? LIGHT : DARK); };
+    listeners.push(label); label();
+    nav.appendChild(b);
+  }
+  function ready() { picker(); navToggle(); modeButton(); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready); else ready();
 })();
 </script>
