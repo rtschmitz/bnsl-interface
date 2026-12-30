@@ -1879,9 +1879,14 @@ ROSTER_HTML = """
     .pill { padding:8px 10px; border-radius:999px; }
     .btn[disabled] { opacity:.5; cursor:not-allowed; }
     table { width:100%; border-collapse: collapse; }
-    th, td { padding:8px 10px; border-bottom:1px solid rgba(255,255,255,.08); vertical-align:top; }
+    th, td { padding:7px 5px; border-bottom:1px solid rgba(255,255,255,.08); vertical-align:top; }
+    #roster-table th { font-size:11px; letter-spacing:.3px; }
     th { text-align:left; }
-    .actions { display:flex; gap:6px; flex-wrap:wrap; min-width:210px; }
+    .actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+    .actions label { display:flex; gap:6px; align-items:center; flex-wrap:wrap; max-width:100%; }
+    .actions select { max-width:100%; padding:5px 6px; font-size:12px; }
+    .status-edit { padding:5px 6px; font-size:12px; }
+    #roster-table td:nth-child(2) { min-width: 110px; }
     .mini { font-size: 12px; padding: 5px 8px; border-radius:999px; }
     .danger { border-color: rgba(255,77,109,.45); }
     .decision { color: var(--gold); font-weight: 700; }
@@ -2035,7 +2040,7 @@ function actionHtml(p) {
   bits.push(actionButton("Tender arb", "tender_arbitration", p.id, p.can_tender_arbitration));
   bits.push(actionButton("Non-tender", "decline_arbitration", p.id, p.can_decline_arbitration, true));
   if (p.can_accept_ltc) {
-    const terms = p.ltc_offers.map(t => `<option value="${t.years}">${t.years} years · $${Number(t.salary).toLocaleString("en-US")}/year · expires ${t.expires}</option>`).join("");
+    const terms = p.ltc_offers.map(t => `<option value="${t.years}" title="${t.years} years, $${Number(t.salary).toLocaleString("en-US")} per year, through ${t.expires}">${t.years} yr · $${(Number(t.salary) / 1e6).toFixed(2)}M/yr</option>`).join("");
     bits.push(`<label>LTC <select class="ltc-term" data-player-id="${p.id}" aria-label="LTC length for ${esc(p.name)}">${terms}</select></label>`);
     bits.push(actionButton("Accept LTC", "accept_ltc", p.id, true));
   }

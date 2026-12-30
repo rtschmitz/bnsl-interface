@@ -3773,7 +3773,7 @@ table{
   width:100%;
   border-collapse:separate;
   border-spacing:0;
-  min-width: 980px;
+  min-width: 0;
 }
 thead th{
   position: sticky;
@@ -3899,7 +3899,8 @@ input[type="checkbox"]{
 @media (max-width: 840px){
   .brand{ align-items:flex-start; flex-direction:column; }
   .modal-grid{ grid-template-columns: 1fr; }
-  table{ min-width: 860px; }
+  table{ min-width: 0; }
+  .pill{ max-width:100%; flex-wrap:wrap; }
 }
 
 /* reduce motion */
@@ -3909,6 +3910,9 @@ input[type="checkbox"]{
 }
 </style>
 """
+# Free agency keeps its own theme but shares the no-sideways-scroll table behaviour.
+from ui_skin import BNSL_RESPONSIVE_TABLES
+BASE_STYLE = BASE_STYLE + BNSL_RESPONSIVE_TABLES
 
 INDEX_HTML = f"""
 <!doctype html>
@@ -3970,7 +3974,7 @@ INDEX_HTML = f"""
 
     <div class="pill" style="margin-left:auto;">
       <span>Search:</span>
-      <input id="search" type="text" placeholder="Type a player name…" style="border:1px solid #ddd; padding:6px 8px; border-radius:6px; min-width: 260px;" />
+      <input id="search" type="text" placeholder="Type a player name…" style="border:1px solid #ddd; padding:6px 8px; border-radius:6px; min-width: 0; flex: 1 1 140px; max-width: 100%;" />
       <span class="muted">(substring match)</span>
     </div>
   </div>
@@ -4926,7 +4930,7 @@ HISTORY_HTML = f"""
   <div class="topbar">
     <div class="pill">
       <span>Search player:</span>
-      <input id="search" type="text" placeholder="e.g. Ruth" style="border:1px solid #ddd; padding:6px 8px; border-radius:6px; min-width: 240px;" />
+      <input id="search" type="text" placeholder="e.g. Ruth" style="border:1px solid #ddd; padding:6px 8px; border-radius:6px; min-width: 0; flex: 1 1 140px; max-width: 100%;" />
     </div>
     <button class="btn" id="refresh">Refresh</button>
     <button class="btn" id="assign-htd">Assign HTD</button>

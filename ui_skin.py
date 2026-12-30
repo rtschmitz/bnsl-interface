@@ -26,7 +26,7 @@ BNSL_GAME_CSS = r"""
   --r16: 16px;
   --r20: 20px;
   --bnsl-page-max: 1600px;
-  --bnsl-table-min-width: 920px;
+  --bnsl-table-min-width: 0px;
 }
 
 *{ box-sizing:border-box; }
@@ -331,15 +331,18 @@ hr.sep{ border:none; border-top: 1px solid rgba(255,255,255,.08); margin: 14px 0
 
 table{
   width:100%;
-  min-width: var(--bnsl-table-min-width);
+  min-width:0;
   border-collapse:separate;
   border-spacing:0;
 }
 .table-wrap > table{
   width:100%;
-  min-width: max(var(--bnsl-table-min-width), 100%);
-  max-width:none;
+  min-width:0;
+  max-width:100%;
 }
+td{ overflow-wrap:break-word; }
+
+
 thead th,
 th{
   position: sticky;
@@ -410,12 +413,10 @@ th[style], td[style]{ max-width:none; }
     width:100%;
   }
   .bnsl-global-nav{
-    flex-wrap:nowrap;
-    overflow-x:auto;
-    -webkit-overflow-scrolling:touch;
+    flex-wrap:wrap;
     padding:8px;
   }
-  .bnsl-global-nav a{ flex:0 0 auto; }
+  .bnsl-global-nav a{ flex:0 1 auto; }
   .table-scroll-hint{ display:block; }
   th, td{ padding:10px 10px; }
 }
@@ -451,7 +452,8 @@ th[style], td[style]{ max-width:none; }
       .panel, .panel-lite { max-width:100% !important; overflow:visible !important; }
       .frame-shell, .viewport { max-width:100% !important; overflow:visible !important; }
       .table-wrap { width:100% !important; max-width:100% !important; overflow-x:auto !important; overflow-y:visible !important; -webkit-overflow-scrolling:touch !important; }
-      .table-wrap > table { max-width:none !important; }
+      .table-wrap > table { max-width:100% !important; min-width:0 !important; }
+      table[data-sortable="true"] th.bnsl-sortable-header { white-space:normal !important; }
       table { border-collapse:separate; border-spacing:0; }
       button:not(.btn):not(.tab) { color:var(--text); }
     `;
@@ -490,65 +492,9 @@ th[style], td[style]{ max-width:none; }
     }
   }
 
-  function tableMinWidth(table) {
-    const cols = (table.tHead && table.tHead.rows[0] && table.tHead.rows[0].cells.length)
-      || (table.rows[0] && table.rows[0].cells.length)
-      || 0;
-    if (cols >= 17) return "1680px";
-    if (cols >= 15) return "1520px";
-    if (cols >= 13) return "1380px";
-    if (cols >= 10) return "1120px";
-    if (cols >= 8) return "980px";
-    return "760px";
-  }
-
-  function markScrollable(wrapper) {
-    const table = wrapper.querySelector("table");
-    if (!table) return;
-    const update = () => {
-      wrapper.dataset.scrollable = wrapper.scrollWidth > wrapper.clientWidth + 4 ? "true" : "false";
-    };
-    update();
-    if ("ResizeObserver" in window) {
-      const ro = new ResizeObserver(update);
-      ro.observe(wrapper);
-      ro.observe(table);
-    } else {
-      window.addEventListener("resize", update, { passive:true });
-    }
-  }
-
-  function wrapTables(root) {
-    (root || document).querySelectorAll("table").forEach(table => {
-      if (table.closest(".table-wrap")) return;
-      table.style.setProperty("--bnsl-table-min-width", tableMinWidth(table));
-      const wrapper = document.createElement("div");
-      wrapper.className = "table-wrap";
-      wrapper.tabIndex = 0;
-      wrapper.setAttribute("role", "region");
-      wrapper.setAttribute("aria-label", "Scrollable table");
-      table.parentNode.insertBefore(wrapper, table);
-      wrapper.appendChild(table);
-      const hint = document.createElement("div");
-      wrapper.parentNode.insertBefore(hint, wrapper.nextSibling);
-      markScrollable(wrapper);
-    });
-  }
-
   function install() {
     installRuntimeOverrides();
     injectNav();
-    wrapTables(document);
-    if ("MutationObserver" in window && !window.__bnslResponsiveObserver) {
-      window.__bnslResponsiveObserver = new MutationObserver(mutations => {
-        for (const m of mutations) {
-          for (const node of m.addedNodes) {
-            if (node.nodeType === 1) wrapTables(node);
-          }
-        }
-      });
-      window.__bnslResponsiveObserver.observe(document.body, { childList:true, subtree:true });
-    }
   }
 
   if (document.readyState === "loading") {
@@ -559,3 +505,137 @@ th[style], td[style]{ max-width:none; }
 })();
 </script>
 """
+
+
+# Tables never scroll sideways: a table that fits its container is shown
+# normally, otherwise as stacked cards with each value labelled by its column.
+# Included in BNSL_GAME_CSS; pages with their own theme (free agency) include it directly.
+BNSL_RESPONSIVE_TABLES = r"""
+<style>
+/* Tables that cannot fit their container are shown as stacked cards instead
+   of scrolling sideways (the script below adds .bnsl-stacked and labels each
+   cell with its column header). */
+table.bnsl-stacked,
+table.bnsl-stacked tbody,
+table.bnsl-stacked tfoot{ display:block; width:100%; min-width:0; }
+table.bnsl-stacked thead{ display:none; }
+table.bnsl-stacked tr{
+  display:grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: 6px 14px;
+  padding: 12px 14px;
+  margin: 0 0 10px;
+  border: 1px solid rgba(140,170,255,.16);
+  border-radius: 14px;
+}
+table.bnsl-stacked td{
+  text-align:left !important;
+  display:block;
+  min-width:0;
+  padding: 2px 0;
+  border:none;
+}
+table.bnsl-stacked td::before{
+  content: attr(data-label);
+  display:block;
+  font-size:11px;
+  letter-spacing:.4px;
+  text-transform:uppercase;
+  color: var(--muted);
+}
+table.bnsl-stacked td:not([data-label])::before,
+table.bnsl-stacked td[data-label=""]::before{ display:none; }
+table.bnsl-stacked td:has(button),
+table.bnsl-stacked td:has(textarea),
+table.bnsl-stacked td[colspan]{ grid-column: 1 / -1; }
+table.bnsl-stacked select{ max-width:100%; }
+</style>
+<script>
+(function () {
+  if (window.__bnslResponsiveTables) return;
+  window.__bnslResponsiveTables = true;
+  // Label every body cell with its column header so stacked cards stay readable.
+  function labelCells(table) {
+    const head = table.tHead && table.tHead.rows[table.tHead.rows.length - 1];
+    if (!head) return;
+    const labels = [];
+    for (const th of head.cells) {
+      const text = (th.textContent || "").replace(/[\u25B2\u25BC\u2191\u2193\u2195]/g, "").trim();
+      for (let i = 0; i < (th.colSpan || 1); i++) labels.push(text);
+    }
+    for (const body of table.tBodies) {
+      for (const row of body.rows) {
+        let col = 0;
+        for (const cell of row.cells) {
+          if (cell.tagName === "TD" && !cell.hasAttribute("data-label")) cell.setAttribute("data-label", labels[col] || "");
+          col += cell.colSpan || 1;
+        }
+      }
+    }
+  }
+
+  // Show a table normally when it fits; otherwise as stacked cards. Never scroll sideways.
+  function fitTable(table) {
+    const wrapper = table.closest(".table-wrap");
+    if (!wrapper) return;
+    labelCells(table);
+    table.classList.remove("bnsl-stacked");
+    if (wrapper.scrollWidth > wrapper.clientWidth + 2) table.classList.add("bnsl-stacked");
+  }
+
+  const pending = new Set();
+  function scheduleFit(table) {
+    if (!table) return;
+    pending.add(table);
+    if (pending.size > 1) return;
+    requestAnimationFrame(() => {
+      const tables = Array.from(pending);
+      pending.clear();
+      tables.forEach(fitTable);
+    });
+  }
+
+  function wrapTables(root) {
+    (root || document).querySelectorAll("table").forEach(table => {
+      let wrapper = table.closest(".table-wrap");
+      if (!wrapper) {
+        wrapper = document.createElement("div");
+        wrapper.className = "table-wrap";
+        table.parentNode.insertBefore(wrapper, table);
+        wrapper.appendChild(table);
+      }
+      if (wrapper.dataset.bnslFit) { scheduleFit(table); return; }
+      wrapper.dataset.bnslFit = "1";
+      if ("ResizeObserver" in window) {
+        let lastWidth = 0;
+        new ResizeObserver(entries => {
+          const width = Math.round(entries[0].contentRect.width);
+          if (width !== lastWidth) { lastWidth = width; scheduleFit(table); }
+        }).observe(wrapper);
+      }
+      scheduleFit(table);
+    });
+  }
+
+  function install() {
+    wrapTables(document);
+    new MutationObserver(mutations => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          const table = node.closest && node.closest("table");
+          if (table) scheduleFit(table);
+          else wrapTables(node);
+        }
+        if (m.target && m.target.closest) scheduleFit(m.target.closest("table"));
+      }
+    }).observe(document.body, { childList:true, subtree:true });
+    window.addEventListener("resize", () => document.querySelectorAll("table").forEach(scheduleFit), { passive:true });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", install);
+  else install();
+})();
+</script>
+"""
+
+BNSL_GAME_CSS = BNSL_GAME_CSS + BNSL_RESPONSIVE_TABLES
