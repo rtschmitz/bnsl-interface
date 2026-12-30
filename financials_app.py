@@ -347,7 +347,8 @@ def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
 
 def money(value: Any) -> str:
     try:
-        return f"${float(value):,.0f}"
+        v = float(value)
+        return f"-${abs(v):,.0f}" if v < 0 else f"${v:,.0f}"
     except Exception:
         return "$0"
 
@@ -584,7 +585,7 @@ FINANCIALS_HTML = f"""
 </head>
 <body>
   <div class="wrap">
-    {"<p>Opening payroll includes pending options at full salary. FA/X contracts without a {SEASON} expiry or later remain excluded until completed.</p>" if ROLLED_OVER else ""}
+    {f"<p>Opening payroll includes pending options at full salary. FA/X contracts without a {SEASON} expiry or later remain excluded until completed.</p>" if ROLLED_OVER else ""}
     <h1>{SEASON} Financials</h1>
     <p class="muted">Expenses = Active salaries + A/X/FA salaries on 40-man or Reserve. R-contract players only count while Active. Payments are added to net balance and cap space.</p>
 

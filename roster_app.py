@@ -2191,7 +2191,7 @@ async function fetchPlayers() {
       <td>${esc(p.position || "")}</td>
       <td><b>${esc(p.name)}</b></td>
       <td>${esc(p.team || "")}</td>
-      <td>${esc(p.dob || "")}</td>
+      <td style="white-space:nowrap">${esc(p.dob || "")}</td>
       <td>${esc(p.bt || "")}</td>
       <td>${statusHtml}</td>
       <td>${rulevHtml}</td>

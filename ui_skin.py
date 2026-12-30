@@ -640,4 +640,6 @@ table.bnsl-stacked select{ max-width:100%; }
 </script>
 """
 
-BNSL_GAME_CSS = BNSL_GAME_CSS + BNSL_RESPONSIVE_TABLES
+from ui_themes import BNSL_THEMES  # noqa: E402  (preview themes, see ui_themes.py)
+
+BNSL_GAME_CSS = BNSL_GAME_CSS + BNSL_RESPONSIVE_TABLES + BNSL_THEMES

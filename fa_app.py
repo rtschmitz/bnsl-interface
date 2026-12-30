@@ -3998,6 +3998,7 @@ input[type="checkbox"]{
   table{ min-width: 0; }
   .pill{ max-width:100%; flex-wrap:wrap; }
 }
+td.fa-actions{ white-space:nowrap; }
 
 /* reduce motion */
 @media (prefers-reduced-motion: reduce){
@@ -4008,7 +4009,8 @@ input[type="checkbox"]{
 """
 # Free agency keeps its own theme but shares the no-sideways-scroll table behaviour.
 from ui_skin import BNSL_RESPONSIVE_TABLES
-BASE_STYLE = BASE_STYLE + BNSL_RESPONSIVE_TABLES
+from ui_themes import BNSL_THEMES
+BASE_STYLE = BASE_STYLE + BNSL_RESPONSIVE_TABLES + BNSL_THEMES
 
 INDEX_HTML = f"""
 <!doctype html>
@@ -4343,9 +4345,10 @@ function renderPlayers() {{
     const status = p.signed_team ? `Signed: ${{p.signed_team}}` : (state.faLocked ? (p.current_bid_team ? 'Bid frozen' : 'FA locked') : (p.current_bid_team ? 'Bidding open' : 'No bids'));
 
     const actionTd = document.createElement('td');
+    actionTd.className = 'fa-actions';
 
     const bidBtn = document.createElement('button');
-    bidBtn.className = 'btn';
+    bidBtn.className = 'btn primary';
     bidBtn.textContent = 'Bid';
     bidBtn.disabled = !state.authed || state.faLocked || !!p.signed_team;
     bidBtn.onclick = () => openBidModal(p);
@@ -4385,7 +4388,7 @@ tr.innerHTML = `
     ${{linkClose}}
     <div class="muted" style="font-size:12px;">Hometown Discount: ${{p.hometown_team || '—'}}</div>
   </td>
-  <td>${{p.date_of_birth || '—'}}</td>
+  <td style="white-space:nowrap">${{p.date_of_birth || '—'}}</td>
   <td>${{p.position || '—'}}</td>
   <td>${{rating(p.ovr)}}</td>
   <td>${{rating(p.pot)}}</td>
@@ -4808,9 +4811,10 @@ function render() {{
     const imgTag = p.mlbam_id ? `<img class="pimg" src="${{img}}?thumb=1" loading="lazy" decoding="async" width="34" height="34" alt="" />` : '';
 
     const actionTd = document.createElement('td');
+    actionTd.className = 'fa-actions';
 
     const bidBtn = document.createElement('button');
-    bidBtn.className = 'btn';
+    bidBtn.className = 'btn primary';
     bidBtn.textContent = 'Bid';
     bidBtn.disabled = !state.authed || state.faLocked || !!p.signed_team;
     bidBtn.onclick = () => openBidModal(p);
@@ -4845,7 +4849,7 @@ tr.innerHTML = `
     ${{linkClose}}
     <div class="muted" style="font-size:12px;">Hometown Discount: ${{p.hometown_team || '—'}}</div>
   </td>
-  <td>${{p.date_of_birth || '—'}}</td>
+  <td style="white-space:nowrap">${{p.date_of_birth || '—'}}</td>
   <td>${{p.position || '—'}}</td>
   <td>${{rating(p.ovr)}}</td>
   <td>${{rating(p.pot)}}</td>
