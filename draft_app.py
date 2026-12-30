@@ -2608,51 +2608,65 @@ def api_players():
         "mlbamid, bats, throws, dob_month, dob_day, dob_year, mlb_org, "
         "fg_30, fg_fv, mlb_30, mlb_fv, fg100, mlb100")
 
-    q = f"SELECT {cols} FROM players"
-    params: List[Any] = []
-
-    clauses = []
-    if search:
-        # accent-insensitive search across name/first/last
-        clauses.append("(LOWER(unaccent(name)) LIKE ? OR LOWER(unaccent(first)) LIKE ? OR LOWER(unaccent(last)) LIKE ?)")
-        s = "".join(ch for ch in unicodedata.normalize("NFKD", search) if not unicodedata.combining(ch))
-        params += [f"%{s.lower()}%", f"%{s.lower()}%", f"%{s.lower()}%"]
-
-    if hide_owned:
-        clauses.append("(franchise IS NULL OR franchise = '')")
-
-    if clauses:
-        q += " WHERE " + " AND ".join(clauses)
-    q += " ORDER BY unaccent(name) COLLATE NOCASE ASC"
-
-    cur.execute(q, params)
-    rows = cur.fetchall()
     conn.close()
 
-    players = []
-    for r in rows:
-        players.append({
-            "id": r["id"],
-            "name": r["name"],
-            "dob": r["dob"],
-            "position": r["position"],
-            "franchise": r["franchise"],
-            "eligible": int(r["eligible"] or 0),
-            "mlbamid": r["mlbamid"],
-            "bats": r["bats"],
-            "throws": r["throws"],
-            "dob_month": r["dob_month"],
-            "dob_day": r["dob_day"],
-            "dob_year": r["dob_year"],
-            "mlb_org": r["mlb_org"],
-            "fg_30":  r["fg_30"],
-            "fg_fv":  r["fg_fv"],
-            "mlb_30": r["mlb_30"],
-            "mlb_fv": r["mlb_fv"],
-            "fg100":  r["fg100"],
-            "mlb100": r["mlb100"],
-            "in_queue": (r["id"] in in_queue),
-        })
+    def build(search: str, hide_owned: bool) -> list[dict]:
+        from roster_app import name_sort_key
+        q = f"SELECT {cols} FROM players"
+        params: List[Any] = []
+
+        clauses = []
+        if search:
+            # accent-insensitive search across name/first/last
+            clauses.append("(LOWER(unaccent(name)) LIKE ? OR LOWER(unaccent(first)) LIKE ? OR LOWER(unaccent(last)) LIKE ?)")
+            s = "".join(ch for ch in unicodedata.normalize("NFKD", search) if not unicodedata.combining(ch))
+            params += [f"%{s.lower()}%", f"%{s.lower()}%", f"%{s.lower()}%"]
+
+        if hide_owned:
+            clauses.append("(franchise IS NULL OR franchise = '')")
+
+        if clauses:
+            q += " WHERE " + " AND ".join(clauses)
+        # Sorted in Python (same order as ORDER BY unaccent(name) COLLATE NOCASE)
+        # so SQLite never calls back into Python per row.
+        conn = get_conn()
+        rows = sorted(conn.execute(q, params).fetchall(), key=lambda r: name_sort_key(r["name"]))
+        conn.close()
+
+        players = []
+        for r in rows:
+            players.append({
+                "id": r["id"],
+                "name": r["name"],
+                "dob": r["dob"],
+                "position": r["position"],
+                "franchise": r["franchise"],
+                "eligible": int(r["eligible"] or 0),
+                "mlbamid": r["mlbamid"],
+                "bats": r["bats"],
+                "throws": r["throws"],
+                "dob_month": r["dob_month"],
+                "dob_day": r["dob_day"],
+                "dob_year": r["dob_year"],
+                "mlb_org": r["mlb_org"],
+                "fg_30":  r["fg_30"],
+                "fg_fv":  r["fg_fv"],
+                "mlb_30": r["mlb_30"],
+                "mlb_fv": r["mlb_fv"],
+                "fg100":  r["fg100"],
+                "mlb100": r["mlb100"],
+            })
+        return players
+
+    if search:
+        base = build(search, hide_owned)
+    else:
+        # The unsearched pool (thousands of players during the draft) is cached
+        # until draft.db changes; see read_cache.py.
+        import read_cache
+        path = str(get_db_path())
+        base = read_cache.cached(("draft_players", path, hide_owned), [path], lambda: build("", hide_owned))
+    players = [dict(p, in_queue=(p["id"] in in_queue)) for p in base]
     return jsonify({"players": players})
 
 @draft_bp.get("/api/debug/schedule_snapshot")

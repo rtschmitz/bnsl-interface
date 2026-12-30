@@ -1908,36 +1908,48 @@ def api_players():
             current_app.logger.exception("Rule V queue table lookup failed while loading players")
             in_queue = set()
 
-    clauses = ["(COALESCE(rulev_eligible, 1)=1 OR COALESCE(drafted_by, '') != '')"]
-    params: List[Any] = []
-    if q:
-        clauses.append("LOWER(name) LIKE ?")
-        params.append(f"%{q}%")
-    if hide_drafted:
-        clauses.append("COALESCE(drafted_by, '') = ''")
-
-    sql = "SELECT * FROM rulev_players WHERE " + " AND ".join(clauses) + " ORDER BY name COLLATE NOCASE ASC"
-    cur.execute(sql, params)
-    rows = cur.fetchall()
     conn.close()
 
-    players = []
-    for r in rows:
-        players.append({
-            "id": int(r["id"]),
-            "name": r["name"],
-            "position": r["position"],
-            "org": r["org"],
-            "dob": r["dob"] if "dob" in r.keys() else "",
-            "roster_player_id": int(r["roster_player_id"] or 0) if "roster_player_id" in r.keys() else None,
-            "rulev_eligible": bool(int(r["rulev_eligible"] or 0)) if "rulev_eligible" in r.keys() else True,
-            "ovr": _row_value(r, "ovr", None),
-            "pot": _row_value(r, "pot", None),
-            "def": _row_value(r, "def", None),
-            "drafted_by": r["drafted_by"],
-            "drafted_at": r["drafted_at"],
-            "in_queue": (int(r["id"]) in in_queue),
-        })
+    def build(q: str, hide_drafted: bool) -> list[dict]:
+        clauses = ["(COALESCE(rulev_eligible, 1)=1 OR COALESCE(drafted_by, '') != '')"]
+        params: List[Any] = []
+        if q:
+            clauses.append("LOWER(name) LIKE ?")
+            params.append(f"%{q}%")
+        if hide_drafted:
+            clauses.append("COALESCE(drafted_by, '') = ''")
+
+        sql = "SELECT * FROM rulev_players WHERE " + " AND ".join(clauses) + " ORDER BY name COLLATE NOCASE ASC"
+        conn = get_conn()
+        rows = conn.execute(sql, params).fetchall()
+        conn.close()
+
+        players = []
+        for r in rows:
+            players.append({
+                "id": int(r["id"]),
+                "name": r["name"],
+                "position": r["position"],
+                "org": r["org"],
+                "dob": r["dob"] if "dob" in r.keys() else "",
+                "roster_player_id": int(r["roster_player_id"] or 0) if "roster_player_id" in r.keys() else None,
+                "rulev_eligible": bool(int(r["rulev_eligible"] or 0)) if "rulev_eligible" in r.keys() else True,
+                "ovr": _row_value(r, "ovr", None),
+                "pot": _row_value(r, "pot", None),
+                "def": _row_value(r, "def", None),
+                "drafted_by": r["drafted_by"],
+                "drafted_at": r["drafted_at"],
+            })
+        return players
+
+    if q:
+        base = build(q, hide_drafted)
+    else:
+        # The unsearched pool is cached until rulev.db changes; see read_cache.py.
+        import read_cache
+        path = str(get_db_path())
+        base = read_cache.cached(("rulev_players", path, hide_drafted), [path], lambda: build("", hide_drafted))
+    players = [dict(p, in_queue=(int(p["id"]) in in_queue)) for p in base]
     return jsonify({"players": players})
 
 

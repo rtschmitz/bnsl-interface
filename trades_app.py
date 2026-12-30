@@ -921,7 +921,62 @@ def _apply_accepted_proposal_picks(cur: sqlite3.Cursor, *, start_process_order: 
     return process_order, warnings
 
 
+_REFRESH_CACHE: dict[str, Any] = {}
+
+
+def _refresh_inputs_signature(log_path: Path, db_path: Optional[Path], start_year: int) -> Optional[tuple]:
+    """Everything the pick-stock rebuild depends on; None if it cannot be determined."""
+    try:
+        stat = log_path.stat() if log_path.exists() else None
+        conn = connect_stock_db(db_path)
+        try:
+            cur = conn.cursor()
+            proposals = cur.execute("""
+                SELECT COUNT(*), COALESCE(MAX(id), 0),
+                       COALESCE(MAX(COALESCE(accepted_at, updated_at, created_at)), '')
+                FROM trade_proposals WHERE status='accepted'
+            """).fetchone()
+            items = cur.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM trade_proposal_items").fetchone()
+            stock_rows = cur.execute("SELECT COUNT(*) FROM draft_pick_stock").fetchone()[0]
+            has_baseline = cur.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_pick_baseline'").fetchone()
+            baseline = cur.execute("SELECT COUNT(*) FROM season_pick_baseline").fetchone()[0] if has_baseline else -1
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if not stock_rows:
+        return None
+    return (str(log_path), stat and (stat.st_mtime_ns, stat.st_size), tuple(proposals), tuple(items),
+            baseline, ROLLED_OVER, start_year, str(db_path or get_draft_stock_db_path()))
+
+
 def refresh_from_log(
+    log_path: Optional[Path] = None,
+    db_path: Optional[Path] = None,
+    *,
+    start_year: int = FUTURE_STOCK_START_YEAR,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Rebuild pick stock from trades.txt + accepted proposals, unless nothing changed.
+
+    Pages that show trades or pick stock call this on every view. The rebuild
+    deletes and re-inserts every pick, so it is skipped when its inputs (the
+    log file, accepted proposals, the season baseline) are unchanged since the
+    last rebuild in this process.
+    """
+    log_path = Path(log_path or get_trades_log_path())
+    signature = None if force else _refresh_inputs_signature(log_path, db_path, start_year)
+    if signature is not None and _REFRESH_CACHE.get("signature") == signature:
+        return dict(_REFRESH_CACHE["stats"])
+    stats = _rebuild_from_log(log_path, db_path, start_year=start_year)
+    after = _refresh_inputs_signature(log_path, db_path, start_year)
+    if after is not None:
+        _REFRESH_CACHE.update(signature=after, stats=dict(stats))
+    return stats
+
+
+def _rebuild_from_log(
     log_path: Optional[Path] = None,
     db_path: Optional[Path] = None,
     *,
@@ -1638,7 +1693,15 @@ def _query_trade_rows(conn: sqlite3.Connection, q: str = "", limit: int = 400) -
     return (accepted_rows + rows)[:limit]
 
 
-def _query_stock_rows(conn: sqlite3.Connection, year: str = "", owner: str = "", limit: int = 5000) -> list[sqlite3.Row]:
+def _query_stock_rows(conn: sqlite3.Connection, year: str = "", owner: str = "", limit: int = 5000) -> list[dict]:
+    """Pick-stock rows (cached until draft_stock.db changes; see read_cache.py). Do not mutate."""
+    import read_cache
+    path = str(get_draft_stock_db_path())
+    return read_cache.cached(("pick_stock", path, str(year), str(owner), int(limit)), [path],
+                             lambda: [dict(r) for r in _query_stock_rows_db(conn, year, owner, limit)])
+
+
+def _query_stock_rows_db(conn: sqlite3.Connection, year: str = "", owner: str = "", limit: int = 5000) -> list[sqlite3.Row]:
     params: list[Any] = []
     clauses: list[str] = []
     if year:

@@ -1143,6 +1143,14 @@ def _pick_stock_conn() -> sqlite3.Connection:
 
 
 def _query_pick_stock(year: str = "", owner: str = "", limit: int = 5000):
+    """Pick-stock rows (cached until draft_stock.db changes; see read_cache.py). Do not mutate."""
+    import read_cache
+    path = str(_pick_stock_db_path())
+    return read_cache.cached(("pick_stock_page", path, str(year), str(owner), int(limit)), [path],
+                             lambda: [dict(r) for r in _query_pick_stock_db(year, owner, limit)])
+
+
+def _query_pick_stock_db(year: str = "", owner: str = "", limit: int = 5000):
     db_path = _pick_stock_db_path()
     if not db_path.exists():
         return []

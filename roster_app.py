@@ -272,6 +272,15 @@ def as_bool(val) -> bool:
     return str(val).strip().lower() in ("true", "1", "yes", "y")
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def name_sort_key(name: Any) -> str:
+    """Python equivalent of SQL `unaccent(name) COLLATE NOCASE` (NOCASE folds ASCII only)."""
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", str(name or "")) if not unicodedata.combining(ch))
+    return text.translate(_ASCII_LOWER)
+
+
 def row_value(row: Any, key: str, default: Any = None) -> Any:
     """Safely read either a sqlite Row or a dict-like CSV row."""
     try:
@@ -1342,6 +1351,23 @@ def bootstrap_roster():
 
 
 
+def _all_roster_rows_sorted() -> list[dict]:
+    """Every roster_players row as a dict, sorted like the list view. Do not mutate."""
+    import read_cache
+    path = current_app.config["ROSTER_DB_PATH"]
+
+    def build():
+        conn = sqlite3.connect(path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM roster_players")]
+        finally:
+            conn.close()
+        return sorted(rows, key=lambda r: name_sort_key(r["name"]))
+
+    return read_cache.cached(("roster_players_sorted", path), [path], build)
+
+
 @roster_bp.get("/api/players")
 def api_players():
     from waivers_app import release_guarantee
@@ -1402,10 +1428,21 @@ def api_players():
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
 
-    q += " ORDER BY unaccent(name) COLLATE NOCASE ASC"
-
-    cur.execute(q, params)
-    rows = cur.fetchall()
+    if search or position:
+        # Text matching stays in SQL. Sorted in Python: ORDER BY on the Python
+        # unaccent() SQL function calls back into Python once per row.
+        cur.execute(q, params)
+        rows = sorted(cur.fetchall(), key=lambda r: name_sort_key(r["name"]))
+    else:
+        # The common views (everyone, a team, a contract type or status) filter
+        # an in-memory copy of the table that is reloaded only when roster.db
+        # changes; see read_cache.py for why large reads are avoided.
+        rows = [
+            r for r in _all_roster_rows_sorted()
+            if (not team or r["franchise"] == team)
+            and (not contract_type or r["contract_type"] == contract_type)
+            and (not roster_status or r["roster_status"] == roster_status)
+        ]
 
     if team:
         cur.execute("""
@@ -1421,10 +1458,14 @@ def api_players():
 
     conn.close()
 
-    out = []
-    for r in rows:
-        row_fa_class = compute_fa_class(r)
-        row_rulev = rulev_eligible(
+    # Expiry, Rule V eligibility and pending decisions all require a team, so
+    # only rostered rows need the (comparatively expensive) helpers. Plain
+    # dicts are much faster than sqlite3.Row inside those helpers.
+    rostered = [dict(r) for r in rows if r["franchise"]]
+    expiry_by_id = {r["id"]: compute_expiry(r) for r in rostered}
+
+    def row_rulev_eligible(r) -> bool:
+        return rulev_eligible(
             r["roster_status"],
             r["date_of_birth"],
             r["contract_type"],
@@ -1433,21 +1474,37 @@ def api_players():
             row_value(r, "draft_year", None),
         )
 
-        if rulev_only and not row_rulev:
-            continue
-        if fa_class_filter and compute_expiry(r) != fa_class_filter:
-            continue
+    # Filters that need computed values; everything else was filtered in SQL.
+    if rulev_only or fa_class_filter or contract_decisions_only:
+        filtered = []
+        for r in rostered:
+            if rulev_only and not row_rulev_eligible(r):
+                continue
+            if fa_class_filter and expiry_by_id[r["id"]] != fa_class_filter:
+                continue
+            if contract_decisions_only and not (pending_option_decision(r) or pending_arbitration_decision(r)):
+                continue
+            filtered.append(r)
+    else:
+        filtered = rows
 
+    total_players = len(filtered)
+    total_pages = max(1, (total_players + page_size - 1) // page_size)
+    page = min(page, total_pages)
+    start = (page - 1) * page_size
+    authed_team = canonical_team_abbr(session.get("roster_authed_team", ""))
+
+    # Only the requested page is fully built.
+    out = []
+    for r in filtered[start:start + page_size]:
+        r = r if isinstance(r, dict) else dict(r)
+        row_fa_class = compute_fa_class(r)
+        row_rulev = row_rulev_eligible(r)
         pending_option = pending_option_decision(r)
         pending_arb = pending_arbitration_decision(r)
-        if contract_decisions_only and not (pending_option or pending_arb):
-            continue
-
         is_current_fa = row_fa_class == CURRENT_FA_CLASS and not (r["franchise"] or "")
-        can_edit = (
-            canonical_team_abbr(session.get("roster_authed_team", "")) != "" and
-            canonical_team_abbr(r["franchise"] or "") == canonical_team_abbr(session.get("roster_authed_team", ""))
-        )
+        can_edit = authed_team != "" and canonical_team_abbr(r["franchise"] or "") == authed_team
+        ltc = ltc_terms(r)
 
         out.append({
             "id": r["id"],
@@ -1463,7 +1520,7 @@ def api_players():
             "salary_m": None if is_current_fa else round(float(r["salary"] or 0) / 1_000_000.0, 3),
             "team_opt": False if is_current_fa else bool(int(r["contract_option"] or 0)),
             "fa_class": row_fa_class,
-            "expires": compute_expiry(r),
+            "expires": expiry_by_id.get(r["id"], ""),
             "options_remaining": int(r["options_remaining"] or 0),
             "ovr": row_value(r, "ovr", None),
             "pot": row_value(r, "pot", None),
@@ -1483,17 +1540,11 @@ def api_players():
             "release_guarantee": release_guarantee(r["contract_type"], r["salary"], r["contract_expires"], r["contract_option"]) if r["franchise"] else (0.0, ""),
             "can_exercise_option": can_edit and not roster_locked and pending_option,
             "can_decline_option": can_edit and not roster_locked and pending_option,
-            "ltc_offers": ltc_terms(r),
-            "can_accept_ltc": can_edit and not roster_locked and bool(ltc_terms(r)),
+            "ltc_offers": ltc,
+            "can_accept_ltc": can_edit and not roster_locked and bool(ltc),
             "can_tender_arbitration": can_edit and not roster_locked and pending_arb,
             "can_decline_arbitration": can_edit and not roster_locked and pending_arb,
         })
-
-    total_players = len(out)
-    total_pages = max(1, (total_players + page_size - 1) // page_size)
-    page = min(page, total_pages)
-    start = (page - 1) * page_size
-    out = out[start:start + page_size]
 
     return jsonify({
         "players": out,
@@ -1506,7 +1557,7 @@ def api_players():
         "positions": POSITIONS,
         "status_types": STATUS_TYPES,
         "fa_classes": FA_CLASSES,
-        "expiry_years": sorted({compute_expiry(r) for r in rows} - {""}),
+        "expiry_years": sorted(set(expiry_by_id.values()) - {""}),
         "forty_man_count": forty_man_count,
         "active_count": active_count,
         "roster_locked": roster_locked,

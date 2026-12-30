@@ -55,7 +55,7 @@ import requests
 from flask import send_file
 
 
-from flask import Flask, request, jsonify, session, redirect, url_for, render_template_string, abort
+from flask import Flask, request, jsonify, session, redirect, url_for, render_template_string, abort, make_response
 
 
 from pathlib import Path
@@ -867,6 +867,11 @@ def ensure_headshot_cached(mlbam_id: int) -> str | None:
     out = HEADSHOT_DIR / f"{mlbam_id}.png"
     if out.exists() and out.stat().st_size > 1024:
         return str(out)
+    # Players with no MLB photo (common for minor leaguers) used to be
+    # re-downloaded on every page view; remember the miss for a while.
+    missing = HEADSHOT_DIR / f"{mlbam_id}.missing"
+    if missing.exists() and time.time() - missing.stat().st_mtime < HEADSHOT_MISS_RETRY_SECONDS:
+        return None
 
     sess = requests.Session()
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -879,11 +884,49 @@ def ensure_headshot_cached(mlbam_id: int) -> str | None:
                 # If it's jpg from legacy, still save as .png filename is fine for browsers if content-type differs,
                 # but to be clean you can keep .jpg; we keep .png just for uniformity.
                 out.write_bytes(r.content)
+                missing.unlink(missing_ok=True)
                 return str(out)
         except Exception:
             pass
 
+    try:
+        missing.touch()
+    except OSError:
+        pass
     return None
+
+
+HEADSHOT_MISS_RETRY_SECONDS = 3 * 24 * 3600
+HEADSHOT_THUMB_PX = 72  # shown at 34px; 2x for high-density screens
+
+
+def headshot_thumbnail(mlbam_id: int, source: str) -> str | None:
+    """Small WebP copy of a cached headshot (a few KB instead of ~15KB), or None."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    out = HEADSHOT_DIR / "thumbs" / f"{mlbam_id}_{HEADSHOT_THUMB_PX}.webp"
+    if out.exists() and out.stat().st_mtime >= Path(source).stat().st_mtime:
+        return str(out)
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(source) as im:
+            im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
+            im.thumbnail((HEADSHOT_THUMB_PX, HEADSHOT_THUMB_PX))
+            tmp = out.with_suffix(".tmp")
+            im.save(tmp, "WEBP", quality=82, method=4)
+        os.replace(tmp, out)
+        return str(out)
+    except Exception:
+        logging.exception("Could not build headshot thumbnail for %s", mlbam_id)
+        return None
+
+
+def _image_mimetype(path: str) -> str:
+    with open(path, "rb") as f:
+        head = f.read(4)
+    return "image/jpeg" if head[:2] == b"\xff\xd8" else "image/png"
 
 
 def generate_sample_free_agents_csv(path: Path):
@@ -2691,6 +2734,28 @@ def get_current_leader(pid: int) -> Optional[sqlite3.Row]:
     return row
 
 
+def current_leaders_by_player() -> dict[int, sqlite3.Row]:
+    """Current leading (ACTIVE) bid for every player, in one query.
+
+    Same choice as get_current_leader(): the most recently created ACTIVE bid.
+    Building lists used to call get_current_leader() once per player, which
+    opened thousands of connections per request.
+    """
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT *
+        FROM bids
+        WHERE status='ACTIVE'
+        ORDER BY datetime(created_at) DESC
+    """)
+    leaders: dict[int, sqlite3.Row] = {}
+    for row in cur.fetchall():
+        leaders.setdefault(int(row["player_id"]), row)
+    conn.close()
+    return leaders
+
+
 def _roster_birthdates_for_ids(roster_ids: list[int]) -> dict[int, str]:
     """Return date_of_birth from roster.db for FA rows keyed by roster_player_id."""
     ids = sorted({int(x) for x in roster_ids if x})
@@ -2719,9 +2784,13 @@ def _roster_birthdates_for_ids(roster_ids: list[int]) -> dict[int, str]:
         return {}
 
 
-def player_snapshot_row(p: sqlite3.Row, roster_dob_map: dict[int, str] | None = None) -> Dict[str, Any]:
+def player_snapshot_row(
+    p: sqlite3.Row,
+    roster_dob_map: dict[int, str] | None = None,
+    leaders: dict[int, sqlite3.Row] | None = None,
+) -> Dict[str, Any]:
     pid = int(p["id"])
-    leader = get_current_leader(pid)
+    leader = leaders.get(pid) if leaders is not None else get_current_leader(pid)
 
     mlbam_id = int(p["mlbam_id"] or 0) if "mlbam_id" in p.keys() else 0
     roster_player_id = int(p["roster_player_id"] or 0) if "roster_player_id" in p.keys() and p["roster_player_id"] else 0
@@ -2785,8 +2854,40 @@ def _position_filter_clause(position: str) -> tuple[str, list[Any]]:
     return clause, params
 
 
+def _sqlite_int(value: Any) -> Optional[int]:
+    """SQLite CAST(value AS INTEGER): NULL stays NULL, text uses its leading integer or 0."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    m = re.match(r"\s*([+-]?\d+)", str(value))
+    return int(m.group(1)) if m else 0
+
+
+def _free_agent_sort_key(row: sqlite3.Row) -> tuple:
+    from roster_app import name_sort_key
+    ovr = row["ovr"]
+    unrated = 1 if ovr is None or str(ovr).strip() in ("", "-", "\u2014") else 0
+    rating = _sqlite_int(ovr)
+    # ORDER BY CAST(ovr AS INTEGER) DESC puts NULLs last.
+    rating_key = (1, 0) if rating is None else (0, -rating)
+    return (unrated, rating_key, name_sort_key(row["name"]))
+
+
 def fetch_free_agents(search: str = "", hide_signed: bool = False, show_unrated: bool = False, position: str = "") -> List[Dict[str, Any]]:
     enforce_expirations()
+    if search.strip():
+        return _fetch_free_agents_uncached(search, hide_signed, show_unrated, position)
+    # Unsearched lists are cached until fa.db or roster.db changes (read_cache.py
+    # explains why large reads are avoided). Callers get copies they may modify.
+    import read_cache
+    key = ("free_agents", get_db_path(), bool(hide_signed), bool(show_unrated), position)
+    rows = read_cache.cached(key, [get_db_path(), get_roster_db_path()],
+                             lambda: _fetch_free_agents_uncached("", hide_signed, show_unrated, position))
+    return [dict(r) for r in rows]
+
+
+def _fetch_free_agents_uncached(search: str = "", hide_signed: bool = False, show_unrated: bool = False, position: str = "") -> List[Dict[str, Any]]:
     conn = get_conn()
     cur = conn.cursor()
 
@@ -2828,25 +2929,19 @@ def fetch_free_agents(search: str = "", hide_signed: bool = False, show_unrated:
     q = "SELECT * FROM free_agents"
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
-    q += """
-        ORDER BY
-          CASE
-            WHEN ovr IS NULL OR TRIM(CAST(ovr AS TEXT)) IN ('', '-', '—') THEN 1
-            ELSE 0
-          END ASC,
-          CAST(ovr AS INTEGER) DESC,
-          unaccent(name) COLLATE NOCASE ASC
-    """
-
+    # Ordered in Python (rated first, OVR high to low, then name) rather than
+    # ORDER BY unaccent(name): that made SQLite call into Python per row, which
+    # stalls badly when several requests run at once.
     cur.execute(q, params)
-    rows = cur.fetchall()
+    rows = sorted(cur.fetchall(), key=_free_agent_sort_key)
     conn.close()
     roster_dob_map = _roster_birthdates_for_ids([
         int(r["roster_player_id"] or 0)
         for r in rows
         if "roster_player_id" in r.keys() and r["roster_player_id"]
     ])
-    return [player_snapshot_row(r, roster_dob_map) for r in rows]
+    leaders = current_leaders_by_player()
+    return [player_snapshot_row(r, roster_dob_map, leaders) for r in rows]
 
 def fetch_watchlist(team: str) -> List[Dict[str, Any]]:
     enforce_expirations()
@@ -2868,7 +2963,8 @@ def fetch_watchlist(team: str) -> List[Dict[str, Any]]:
         for r in rows
         if "roster_player_id" in r.keys() and r["roster_player_id"]
     ])
-    return [player_snapshot_row(r, roster_dob_map) for r in rows]
+    leaders = current_leaders_by_player()
+    return [player_snapshot_row(r, roster_dob_map, leaders) for r in rows]
 
 def compute_preview(team: str, pid: int, years: int, has_option: bool, aav_m: float, *, ignore_lock: bool = False) -> Dict[str, Any]:
     enforce_expirations()
@@ -4238,7 +4334,7 @@ function renderPlayers() {{
     const tr = document.createElement('tr');
     tr.className = 'row-hover' + (p.signed_team ? ' signed' : '');
     const img = p.mlbam_id ? `/fa/player_image/${{p.mlbam_id}}.png` : '';
-    const imgTag = p.mlbam_id ? `<img class="pimg" src="${{img}}" loading="lazy" />` : '';
+    const imgTag = p.mlbam_id ? `<img class="pimg" src="${{img}}?thumb=1" loading="lazy" decoding="async" width="34" height="34" alt="" />` : '';
 
     const val = p.current_bid_value_m !== null ? moneyM(p.current_bid_value_m) : '—';
     const expSort = p.signed_at || p.expires_at || '';
@@ -4709,7 +4805,7 @@ function render() {{
     const exp = expSort ? fmtIso(expSort) : '—';
     const status = p.signed_team ? `Signed: ${{p.signed_team}}` : (state.faLocked ? (p.current_bid_team ? 'Bid frozen' : 'FA locked') : (p.current_bid_team ? 'Bidding open' : 'No bids'));
     const img = p.mlbam_id ? `/fa/player_image/${{p.mlbam_id}}.png` : '';
-    const imgTag = p.mlbam_id ? `<img class="pimg" src="${{img}}" loading="lazy" />` : '';
+    const imgTag = p.mlbam_id ? `<img class="pimg" src="${{img}}?thumb=1" loading="lazy" decoding="async" width="34" height="34" alt="" />` : '';
 
     const actionTd = document.createElement('td');
 
@@ -5274,12 +5370,18 @@ def api_free_agents():
 
 @fa_bp.get("/player_image/<int:mlbam_id>.png")
 def player_image(mlbam_id: int):
-    # cache it
     local = ensure_headshot_cached(mlbam_id)
     if not local:
-        abort(404)
-
-    return send_file(local, mimetype="image/png")
+        resp = make_response("", 404)
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+    if request.args.get("thumb") == "1":
+        thumb = headshot_thumbnail(mlbam_id, local)
+        if thumb:
+            return send_file(thumb, mimetype="image/webp", max_age=30 * 86400)
+    # Headshots rarely change: let browsers keep them for 30 days instead of
+    # re-checking every image on every page view.
+    return send_file(local, mimetype=_image_mimetype(local), max_age=30 * 86400)
 
 
 @fa_bp.get("/api/watchlist")

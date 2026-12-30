@@ -520,6 +520,8 @@ table.bnsl-stacked tbody,
 table.bnsl-stacked tfoot{ display:block; width:100%; min-width:0; }
 table.bnsl-stacked thead{ display:none; }
 table.bnsl-stacked tr{
+  content-visibility:auto;            /* phones skip rendering off-screen cards */
+  contain-intrinsic-size:auto 200px;
   display:grid;
   grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
   gap: 6px 14px;

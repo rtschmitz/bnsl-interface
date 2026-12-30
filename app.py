@@ -83,4 +83,12 @@ def create_app():
 
 
 if __name__ == "__main__":
-    create_app().run(host="0.0.0.0", port=5000, debug=True)
+    # Production should run under gunicorn (see SITE_REVIEW.md). When started this
+    # way, never enable Flask's debugger unless explicitly asked: it exposes an
+    # interactive console on errors and runs a second file-watching process.
+    create_app().run(
+        host="0.0.0.0",
+        port=int(os.environ.get("BNSL_PORT", "5000")),
+        debug=os.environ.get("BNSL_DEBUG", "0").lower() in {"1", "true", "yes"},
+        threaded=True,
+    )

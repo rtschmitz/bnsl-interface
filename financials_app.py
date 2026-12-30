@@ -468,13 +468,10 @@ def compute_financial_rows(team: str | None = None) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     codes = [canonical_team_abbr(team)] if team else sorted(TEAM_FINANCIALS.keys())
 
-    for code in codes:
-        meta = TEAM_FINANCIALS.get(code)
-        if not meta:
-            continue
-
-        cur.execute("""
+    # One grouped query for every team (was one query per team).
+    cur.execute("""
             SELECT
+                franchise,
                 COALESCE(SUM(CASE WHEN roster_status = 'Active' THEN 1 ELSE 0 END), 0) AS active_count,
                 COALESCE(SUM(CASE WHEN roster_status IN ('Active', '40-man') THEN 1 ELSE 0 END), 0) AS forty_count,
                 COUNT(*) AS total_count,
@@ -493,9 +490,15 @@ def compute_financial_rows(team: str | None = None) -> List[Dict[str, Any]]:
                            THEN 0 ELSE 1 END
                 ), 0) AS expenses
             FROM roster_players
-            WHERE franchise = ?
-        """, (int(ROLLED_OVER), SEASON, code))
-        r = cur.fetchone()
+            GROUP BY franchise
+        """, (int(ROLLED_OVER), SEASON))
+    by_team = {row["franchise"]: row for row in cur.fetchall()}
+    empty = {"active_count": 0, "forty_count": 0, "total_count": 0, "expenses": 0.0}
+    for code in codes:
+        meta = TEAM_FINANCIALS.get(code)
+        if not meta:
+            continue
+        r = by_team.get(code, empty)
 
         revenue = float(meta["revenue"])
         hard_cap = float(meta["hard_cap"])
