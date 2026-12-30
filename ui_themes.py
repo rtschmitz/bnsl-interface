@@ -230,7 +230,7 @@ html[data-theme]:not([data-theme="current"]) .pimg{ box-shadow:none !important; 
 html[data-theme]:not([data-theme="current"]) hr.sep{ border-top-color: var(--t-border); }
 
 /* Phones: a one-line nav (current page + Menu) and two filters per row */
-html[data-theme]:not([data-theme="current"]) .bnsl-nav-toggle{ display:none; }
+.bnsl-nav-toggle{ display:none; }  /* only the new themes show it, on phones */
 @media (max-width: 700px){
   html[data-theme]:not([data-theme="current"]) .bnsl-nav-toggle{
     display:flex; width:100%; justify-content:space-between; align-items:center;
