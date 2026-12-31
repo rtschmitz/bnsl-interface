@@ -142,10 +142,21 @@ SORTABLE_TABLES_ASSETS = r"""
     if (th) markIndicator(table, th, dir);
   }
 
+  function remoteSort(table, colIndex, th) {
+    const dir = table.dataset.sortCol === String(colIndex) && table.dataset.sortDir === "asc" ? "desc" : "asc";
+    table.dataset.sortCol = String(colIndex);
+    table.dataset.sortDir = dir;
+    markIndicator(table, th, dir);
+    table.dispatchEvent(new CustomEvent("bnsl:sort", { detail: { key: th.dataset.sortKey || "", dir } }));
+  }
+
   function initSortableTable(table) {
     if (!table || table.dataset.bnslSortInit === "1") return;
     const headerRow = table.tHead && table.tHead.rows.length ? table.tHead.rows[0] : null;
     if (!headerRow) return;
+    // Paginated tables sort on the server, across every page: the page listens
+    // for "bnsl:sort" and reloads page 1 with the column's data-sort-key.
+    const remote = table.dataset.sortRemote === "true";
 
     Array.from(headerRow.cells).forEach((th, colIndex) => {
       const label = (th.textContent || "").trim().toLocaleLowerCase();
@@ -155,17 +166,18 @@ SORTABLE_TABLES_ASSETS = r"""
       th.setAttribute("role", "button");
       th.setAttribute("tabindex", "0");
       th.setAttribute("aria-sort", "none");
-      th.addEventListener("click", () => sortTable(table, colIndex, th, true));
+      const activate = () => (remote ? remoteSort : sortTable)(table, colIndex, th, true);
+      th.addEventListener("click", activate);
       th.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          sortTable(table, colIndex, th, true);
+          activate();
         }
       });
     });
 
     const tbody = table.tBodies && table.tBodies[0];
-    if (tbody && "MutationObserver" in window) {
+    if (!remote && tbody && "MutationObserver" in window) {
       let queued = false;
       const observer = new MutationObserver(() => {
         if (table.dataset.bnslIgnoreMutation === "1") {

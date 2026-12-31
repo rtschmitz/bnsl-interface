@@ -149,10 +149,21 @@ SORTABLE_TABLES_ASSETS = r"""
     if (th) markIndicator(table, th, dir);
   }
 
+  function remoteSort(table, colIndex, th) {
+    const dir = table.dataset.sortCol === String(colIndex) && table.dataset.sortDir === "asc" ? "desc" : "asc";
+    table.dataset.sortCol = String(colIndex);
+    table.dataset.sortDir = dir;
+    markIndicator(table, th, dir);
+    table.dispatchEvent(new CustomEvent("bnsl:sort", { detail: { key: th.dataset.sortKey || "", dir } }));
+  }
+
   function initSortableTable(table) {
     if (!table || table.dataset.bnslSortInit === "1") return;
     const headerRow = table.tHead && table.tHead.rows.length ? table.tHead.rows[0] : null;
     if (!headerRow) return;
+    // Paginated tables sort on the server, across every page: the page listens
+    // for "bnsl:sort" and reloads page 1 with the column's data-sort-key.
+    const remote = table.dataset.sortRemote === "true";
 
     Array.from(headerRow.cells).forEach((th, colIndex) => {
       const label = (th.textContent || "").trim().toLocaleLowerCase();
@@ -162,17 +173,18 @@ SORTABLE_TABLES_ASSETS = r"""
       th.setAttribute("role", "button");
       th.setAttribute("tabindex", "0");
       th.setAttribute("aria-sort", "none");
-      th.addEventListener("click", () => sortTable(table, colIndex, th, true));
+      const activate = () => (remote ? remoteSort : sortTable)(table, colIndex, th, true);
+      th.addEventListener("click", activate);
       th.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          sortTable(table, colIndex, th, true);
+          activate();
         }
       });
     });
 
     const tbody = table.tBodies && table.tBodies[0];
-    if (tbody && "MutationObserver" in window) {
+    if (!remote && tbody && "MutationObserver" in window) {
       let queued = false;
       const observer = new MutationObserver(() => {
         if (table.dataset.bnslIgnoreMutation === "1") {
@@ -1368,6 +1380,63 @@ def _all_roster_rows_sorted() -> list[dict]:
     return read_cache.cached(("roster_players_sorted", path), [path], build)
 
 
+
+# Column sorting for the paginated roster table, applied to every matching
+# player before the page is cut. Values mirror what each column displays;
+# blanks go last in either direction and ties keep the name order.
+ROSTER_SORT_KEYS = ("position", "name", "team", "dob", "bt", "status", "rulev", "contract",
+                    "service", "salary", "team_opt", "expires", "options", "ovr", "pot", "def")
+
+
+def _roster_sort_value(r: Any, key: str, expiry_by_id: dict) -> Any:
+    def is_current_fa() -> bool:
+        return not (r["franchise"] or "") and compute_fa_class(r) == CURRENT_FA_CLASS
+
+    def number(value):
+        return None if value is None or value == "" else as_float(value, None)
+
+    if key == "position":
+        return (r["position"] or "").casefold() or None
+    if key == "name":
+        return name_sort_key(r["name"]) or None
+    if key == "team":
+        return (r["franchise"] or "").casefold() or None
+    if key == "dob":
+        return normalize_roster_dob(r["date_of_birth"]) or None
+    if key == "bt":
+        return bt_text(r["bats"], r["throws"]).casefold() or None
+    if key == "status":
+        return (r["roster_status"] or "").casefold() or None
+    if key == "rulev":
+        return 1 if int(row_value(r, "rulev_status", 0) or 0) else None
+    if key == "contract":
+        return None if is_current_fa() else ((r["contract_type"] or "").casefold() or None)
+    if key == "service":
+        return round(as_float(r["service_time"], 0.0), 2)
+    if key == "salary":
+        return None if is_current_fa() else as_float(r["salary"], 0.0)
+    if key == "team_opt":
+        return 1 if (not is_current_fa() and as_int(r["contract_option"], 0)) else None
+    if key == "expires":
+        return number(expiry_by_id.get(r["id"], ""))
+    if key == "options":
+        return as_int(r["options_remaining"], 0) or 0
+    if key in ("ovr", "pot", "def"):
+        return number(row_value(r, key, None))
+    return None
+
+
+def sort_roster_rows(rows: list, key: str, direction: str, expiry_by_id: dict) -> list:
+    """Sort rows (already in name order) by a table column, blanks last."""
+    if key not in ROSTER_SORT_KEYS:
+        return rows
+    keyed = [(_roster_sort_value(r, key, expiry_by_id), r) for r in rows]
+    present = [item for item in keyed if item[0] is not None]
+    blank = [r for value, r in keyed if value is None]
+    present.sort(key=lambda item: item[0], reverse=(direction == "desc"))
+    return [r for _, r in present] + blank
+
+
 @roster_bp.get("/api/players")
 def api_players():
     from waivers_app import release_guarantee
@@ -1487,6 +1556,10 @@ def api_players():
             filtered.append(r)
     else:
         filtered = rows
+
+    sort_key = (request.args.get("sort") or "").strip()
+    if sort_key:
+        filtered = sort_roster_rows(list(filtered), sort_key, request.args.get("dir", "asc"), expiry_by_id)
 
     total_players = len(filtered)
     total_pages = max(1, (total_players + page_size - 1) // page_size)
@@ -1975,25 +2048,25 @@ ROSTER_HTML = """
       <button id="next-page" class="btn" type="button">Next →</button>
     </div>
 
-    <table id="roster-table" data-sortable="true">
+    <table id="roster-table" data-sortable="true" data-sort-remote="true">
       <thead>
         <tr>
-          <th>Pos</th>
-          <th>Name</th>
-          <th>Team</th>
-          <th>DOB</th>
-          <th>B/T</th>
-          <th>Status</th>
-          <th>Rule V</th>
-          <th>Contract</th>
-          <th>Service</th>
-          <th>Salary</th>
-          <th>Team Opt?</th>
-          <th>Expires</th>
-          <th>Options</th>
-          <th>OVR</th>
-          <th>POT</th>
-          <th>DEF</th>
+          <th data-sort-key="position">Pos</th>
+          <th data-sort-key="name">Name</th>
+          <th data-sort-key="team">Team</th>
+          <th data-sort-key="dob">DOB</th>
+          <th data-sort-key="bt">B/T</th>
+          <th data-sort-key="status">Status</th>
+          <th data-sort-key="rulev">Rule V</th>
+          <th data-sort-key="contract">Contract</th>
+          <th data-sort-key="service">Service</th>
+          <th data-sort-key="salary">Salary</th>
+          <th data-sort-key="team_opt">Team Opt?</th>
+          <th data-sort-key="expires">Expires</th>
+          <th data-sort-key="options">Options</th>
+          <th data-sort-key="ovr">OVR</th>
+          <th data-sort-key="pot">POT</th>
+          <th data-sort-key="def">DEF</th>
           <th>Actions</th>
         </tr>
       </thead>
@@ -2040,6 +2113,8 @@ let state = {
   pageSize: 50,
   totalPlayers: 0,
   totalPages: 1,
+  sortKey: "",
+  sortDir: "asc",
 };
 
 function esc(s) {
@@ -2116,6 +2191,8 @@ async function fetchPlayers() {
     contract_decisions_only: state.contractDecisionsOnly ? "1" : "0",
     page: String(state.page),
     page_size: String(state.pageSize),
+    sort: state.sortKey,
+    dir: state.sortDir,
   });
 
   const res = await fetch("api/players?" + params.toString());
@@ -2315,6 +2392,13 @@ rulevOnly.onchange = () => { state.rulevOnly = rulevOnly.checked; state.page = 1
 contractDecisionsOnly.onchange = () => { state.contractDecisionsOnly = contractDecisionsOnly.checked; state.page = 1; fetchPlayers(); };
 
 pageSizeSelect.onchange = () => { state.pageSize = Number(pageSizeSelect.value) || 50; state.page = 1; fetchPlayers(); };
+// Header clicks sort every matching player on the server, then show page 1.
+document.getElementById("roster-table").addEventListener("bnsl:sort", (ev) => {
+  state.sortKey = ev.detail.key;
+  state.sortDir = ev.detail.dir;
+  state.page = 1;
+  fetchPlayers();
+});
 prevPageButtons.forEach(btn => btn.onclick = () => { if (state.page > 1) { state.page -= 1; fetchPlayers(); } });
 nextPageButtons.forEach(btn => btn.onclick = () => { if (state.page < state.totalPages) { state.page += 1; fetchPlayers(); } });
 

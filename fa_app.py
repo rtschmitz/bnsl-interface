@@ -3574,10 +3574,21 @@ SORTABLE_TABLES_ASSETS = r"""
     if (th) markIndicator(table, th, dir);
   }
 
+  function remoteSort(table, colIndex, th) {
+    const dir = table.dataset.sortCol === String(colIndex) && table.dataset.sortDir === "asc" ? "desc" : "asc";
+    table.dataset.sortCol = String(colIndex);
+    table.dataset.sortDir = dir;
+    markIndicator(table, th, dir);
+    table.dispatchEvent(new CustomEvent("bnsl:sort", { detail: { key: th.dataset.sortKey || "", dir } }));
+  }
+
   function initSortableTable(table) {
     if (!table || table.dataset.bnslSortInit === "1") return;
     const headerRow = table.tHead && table.tHead.rows.length ? table.tHead.rows[0] : null;
     if (!headerRow) return;
+    // Paginated tables sort on the server, across every page: the page listens
+    // for "bnsl:sort" and reloads page 1 with the column's data-sort-key.
+    const remote = table.dataset.sortRemote === "true";
 
     Array.from(headerRow.cells).forEach((th, colIndex) => {
       const label = (th.textContent || "").trim().toLocaleLowerCase();
@@ -3587,17 +3598,18 @@ SORTABLE_TABLES_ASSETS = r"""
       th.setAttribute("role", "button");
       th.setAttribute("tabindex", "0");
       th.setAttribute("aria-sort", "none");
-      th.addEventListener("click", () => sortTable(table, colIndex, th, true));
+      const activate = () => (remote ? remoteSort : sortTable)(table, colIndex, th, true);
+      th.addEventListener("click", activate);
       th.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          sortTable(table, colIndex, th, true);
+          activate();
         }
       });
     });
 
     const tbody = table.tBodies && table.tBodies[0];
-    if (tbody && "MutationObserver" in window) {
+    if (!remote && tbody && "MutationObserver" in window) {
       let queued = false;
       const observer = new MutationObserver(() => {
         if (table.dataset.bnslIgnoreMutation === "1") {
@@ -4097,18 +4109,18 @@ INDEX_HTML = f"""
     <button id="next-page" class="btn" type="button">Next →</button>
   </div>
   <div class="table-wrap">
-    <table data-sortable="true">
+    <table id="fa-table" data-sortable="true" data-sort-remote="true">
     <thead>
       <tr>
-        <th style="width:22%;">Player</th>
-        <th style="width:9%;">DOB</th>
-        <th style="width:7%;">Pos</th>
-        <th style="width:6%;">OVR</th>
-        <th style="width:6%;">POT</th>
-        <th style="width:6%;">DEF</th>
-        <th style="width:14%;">1-yr equiv value</th>
-        <th style="width:20%;">Bid expires / signs</th>
-        <th style="width:10%;">Status</th>
+        <th style="width:22%;" data-sort-key="name">Player</th>
+        <th style="width:9%;" data-sort-key="dob">DOB</th>
+        <th style="width:7%;" data-sort-key="position">Pos</th>
+        <th style="width:6%;" data-sort-key="ovr">OVR</th>
+        <th style="width:6%;" data-sort-key="pot">POT</th>
+        <th style="width:6%;" data-sort-key="def">DEF</th>
+        <th style="width:14%;" data-sort-key="value">1-yr equiv value</th>
+        <th style="width:20%;" data-sort-key="expires">Bid expires / signs</th>
+        <th style="width:10%;" data-sort-key="status">Status</th>
         <th style="width:11%;">Actions</th>
       </tr>
     </thead>
@@ -4310,6 +4322,8 @@ async function fetchPlayers() {{
     position: state.position || '',
     page: String(state.page),
     page_size: String(state.pageSize),
+    sort: state.sortKey || '',
+    dir: state.sortDir || 'asc',
   }});
   const res = await fetch('/fa/api/free_agents?' + params.toString());
   const data = await res.json();
@@ -4572,6 +4586,13 @@ positionFilter.addEventListener('change', () => {{
 
 pageSizeSelect.addEventListener('change', () => {{
   state.pageSize = Number(pageSizeSelect.value) || 50;
+  state.page = 1;
+  fetchPlayers();
+}});
+// Header clicks sort every matching player on the server, then show page 1.
+document.getElementById('fa-table').addEventListener('bnsl:sort', (ev) => {{
+  state.sortKey = ev.detail.key;
+  state.sortDir = ev.detail.dir;
   state.page = 1;
   fetchPlayers();
 }});
@@ -5327,6 +5348,56 @@ def api_login_team():
         return jsonify({"ok": True}), 200
     return ("Invalid email for this team", 401)
 
+
+# Column sorting for the paginated free-agent table, applied to every matching
+# player before the page is cut. Values mirror what each column displays;
+# blanks go last in either direction and ties keep the default order.
+FA_SORT_KEYS = ("name", "dob", "position", "ovr", "pot", "def", "value", "expires", "status")
+
+
+def _fa_sort_value(p: Dict[str, Any], key: str, fa_locked: bool) -> Any:
+    from roster_app import name_sort_key
+
+    def number(value):
+        text = str(value if value is not None else "").strip()
+        try:
+            return float(text) if text not in ("", "-", "\u2014") else None
+        except ValueError:
+            return None
+
+    if key == "name":
+        return name_sort_key(p.get("name")) or None
+    if key == "dob":
+        return str(p.get("date_of_birth") or "").strip() or None
+    if key == "position":
+        return str(p.get("position") or "").strip().casefold() or None
+    if key in ("ovr", "pot", "def"):
+        return number(p.get(key))
+    if key == "value":
+        return p.get("current_bid_value_m")
+    if key == "expires":
+        return (p.get("signed_at") or p.get("expires_at") or "").strip() or None
+    if key == "status":
+        if p.get("signed_team"):
+            return f"signed: {p['signed_team']}".casefold()
+        if fa_locked:
+            return "bid frozen" if p.get("current_bid_team") else "fa locked"
+        return "bidding open" if p.get("current_bid_team") else "no bids"
+    return None
+
+
+def sort_free_agents(players: List[Dict[str, Any]], key: str, direction: str) -> List[Dict[str, Any]]:
+    """Sort the full free-agent list by a table column, blanks last."""
+    if key not in FA_SORT_KEYS:
+        return players
+    fa_locked = is_fa_locked() if key == "status" else False
+    keyed = [(_fa_sort_value(p, key, fa_locked), p) for p in players]
+    present = [item for item in keyed if item[0] is not None]
+    blank = [p for value, p in keyed if value is None]
+    present.sort(key=lambda item: item[0], reverse=(direction == "desc"))
+    return [p for _, p in present] + blank
+
+
 @fa_bp.get("/api/free_agents")
 def api_free_agents():
     init_db()
@@ -5345,6 +5416,9 @@ def api_free_agents():
     show_unrated = (request.args.get("show_unrated") == "1")
     position = (request.args.get("position") or "").strip()
     players = fetch_free_agents(search=search, hide_signed=hide_signed, show_unrated=show_unrated, position=position)
+    sort_key = (request.args.get("sort") or "").strip()
+    if sort_key:
+        players = sort_free_agents(players, sort_key, request.args.get("dir", "asc"))
     total_players = len(players)
     total_pages = max(1, (total_players + page_size - 1) // page_size)
     page = min(page, total_pages)

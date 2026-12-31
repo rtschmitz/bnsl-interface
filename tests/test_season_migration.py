@@ -152,7 +152,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_roster_expiry_filter_and_label(self):
         page = self.client.get('/roster/').get_data(as_text=True)
-        self.assertIn('<th>Expires</th>',page)
+        self.assertIn('data-sort-key="expires">Expires</th>',page)
         self.assertNotIn('<th>FA Class</th>',page)
         response = self.client.get('/roster/api/players?expires=2027')
         self.assertEqual(response.status_code,200)
