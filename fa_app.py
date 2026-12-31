@@ -3461,6 +3461,12 @@ SORTABLE_TABLES_ASSETS = r"""
     margin-left: 6px;
     font-size: 11px;
   }
+  /* "Sort by" control, shown only while a table is stacked as cards (header row hidden). */
+  .bnsl-sortbar { display: none; align-items: center; gap: 8px; margin: 0 0 10px; }
+  .bnsl-sortbar:has(+ .table-wrap table.bnsl-stacked) { display: flex; }
+  .bnsl-sortbar > span { flex: 0 0 auto; font-size: 13px; opacity: .8; white-space: nowrap; }
+  .bnsl-sortbar select { flex: 1 1 auto; width: auto !important; min-width: 0; }
+  .bnsl-sortbar button { flex: 0 0 auto; width: auto !important; white-space: nowrap; }
 </style>
 <script>
 (function () {
@@ -3545,14 +3551,17 @@ SORTABLE_TABLES_ASSETS = r"""
     arrow.className = "bnsl-sort-arrow";
     arrow.textContent = dir === "asc" ? "▲" : "▼";
     th.appendChild(arrow);
+    if (table.bnslSyncSortBar) table.bnslSyncSortBar();
   }
 
-  function sortTable(table, colIndex, th, toggle) {
+  function sortTable(table, colIndex, th, toggle, forcedDir) {
     const tbody = table.tBodies && table.tBodies[0];
     if (!tbody) return;
 
     let dir = "asc";
-    if (toggle && table.dataset.sortCol === String(colIndex)) {
+    if (forcedDir) {
+      dir = forcedDir;
+    } else if (toggle && table.dataset.sortCol === String(colIndex)) {
       dir = table.dataset.sortDir === "asc" ? "desc" : "asc";
     } else if (!toggle && table.dataset.sortDir) {
       dir = table.dataset.sortDir;
@@ -3574,12 +3583,53 @@ SORTABLE_TABLES_ASSETS = r"""
     if (th) markIndicator(table, th, dir);
   }
 
-  function remoteSort(table, colIndex, th) {
-    const dir = table.dataset.sortCol === String(colIndex) && table.dataset.sortDir === "asc" ? "desc" : "asc";
+  function remoteSort(table, colIndex, th, toggle, forcedDir) {
+    const dir = forcedDir || (table.dataset.sortCol === String(colIndex) && table.dataset.sortDir === "asc" ? "desc" : "asc");
     table.dataset.sortCol = String(colIndex);
     table.dataset.sortDir = dir;
     markIndicator(table, th, dir);
     table.dispatchEvent(new CustomEvent("bnsl:sort", { detail: { key: th.dataset.sortKey || "", dir } }));
+  }
+
+  // Stacked cards hide the header row, so offer the same sorts as a dropdown.
+  function addSortBar(table, headerRow, remote) {
+    const columns = Array.from(headerRow.cells)
+      .map((th, colIndex) => ({ th, colIndex, label: (th.textContent || "").replace(/[\u25B2\u25BC]/g, "").trim() }))
+      .filter(c => c.th.classList.contains("bnsl-sortable-header") && c.label);
+    if (columns.length < 2) return;
+    const bar = document.createElement("div");
+    bar.className = "bnsl-sortbar";
+    const caption = document.createElement("span");
+    caption.textContent = "Sort by";
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Sort by");
+    select.innerHTML = '<option value="" disabled selected>Choose a column</option>' +
+      columns.map(c => '<option value="' + c.colIndex + '"></option>').join("");
+    columns.forEach((c, i) => { select.options[i + 1].textContent = c.label; });
+    const dirButton = document.createElement("button");
+    dirButton.type = "button";
+    dirButton.className = "btn";
+    let barDir = "asc";
+    const apply = () => {
+      const col = columns.find(c => String(c.colIndex) === select.value);
+      if (col) (remote ? remoteSort : sortTable)(table, col.colIndex, col.th, false, barDir);
+    };
+    const showDir = () => {
+      dirButton.textContent = barDir === "asc" ? "▲ Asc" : "▼ Desc";
+      dirButton.setAttribute("aria-label", barDir === "asc" ? "Ascending" : "Descending");
+    };
+    // Called after every sort (header click or this bar) to mirror the table.
+    table.bnslSyncSortBar = () => {
+      if (table.dataset.sortCol) select.value = table.dataset.sortCol;
+      barDir = table.dataset.sortDir || barDir;
+      showDir();
+    };
+    select.addEventListener("change", apply);
+    dirButton.addEventListener("click", () => { barDir = barDir === "asc" ? "desc" : "asc"; showDir(); apply(); });
+    table.bnslSyncSortBar();
+    bar.append(caption, select, dirButton);
+    const anchor = table.closest(".table-wrap") || table;
+    anchor.parentNode.insertBefore(bar, anchor);
   }
 
   function initSortableTable(table) {
@@ -3607,6 +3657,8 @@ SORTABLE_TABLES_ASSETS = r"""
         }
       });
     });
+
+    addSortBar(table, headerRow, remote);
 
     const tbody = table.tBodies && table.tBodies[0];
     if (!remote && tbody && "MutationObserver" in window) {
